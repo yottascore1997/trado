@@ -48,6 +48,10 @@ const tabTitles: Record<string, { title: string; subtitle: string }> = {
     title: "Paper Trading Simulator",
     subtitle: "Zero-Risk Execution Environment with Dynamic Slippage & Brokerage",
   },
+  smarttrade_ai: {
+    title: "SmartTrade AI — 5m Candle Prediction Engine",
+    subtitle: "NIFTY 50, BANK NIFTY & NSE Stocks • Multi-Indicator Confluence, Spot-vs-Options & Unseen Backtesting",
+  },
   backtest: {
     title: "Historical Strategy Backtest",
     subtitle: "Walk-forward validation over 1-minute historical datasets",

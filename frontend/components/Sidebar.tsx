@@ -54,6 +54,7 @@ export const navGroups: NavGroup[] = [
       { id: "dashboard", label: "Dashboard", icon: Activity },
       { id: "today_trades", label: "Today Trades", icon: Target, badge: "LIVE", badgeColor: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" },
       { id: "paper", label: "Paper Trading", icon: ShieldAlert, badge: "₹100k", badgeColor: "bg-cyan-500/20 text-cyan-400 border-cyan-500/30" },
+      { id: "smarttrade_ai", label: "SmartTrade AI", icon: Cpu, badge: "5m ML", badgeColor: "bg-purple-500/20 text-purple-300 border-purple-500/40" },
       /*
       { id: "screener", label: "AI Stock Screener", icon: Flame, badge: "🔥 TOP 5", badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/40" },
       { id: "signals", label: "Live Signals", icon: Zap, badge: "LIVE", badgeColor: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" },

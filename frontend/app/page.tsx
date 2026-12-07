@@ -16,6 +16,7 @@ import { SystemStatusBar } from "@/components/SystemStatusBar";
 import { TradingPlanController, TradingPlanData } from "@/components/TradingPlanController";
 import { PaperTradingDashboard } from "@/components/PaperTradingDashboard";
 import { TodayTradesDashboard } from "@/components/TodayTradesDashboard";
+import { SmartTradeAIDashboard } from "@/components/SmartTradeAIDashboard";
 import {
   Activity,
   ShieldCheck,
@@ -1255,6 +1256,11 @@ export default function DashboardPage() {
             </div>
           </div>
           )}
+
+          {/* ========================================================= */}
+          {/* TAB 11: SMARTTRADE AI (NEW TAB)                           */}
+          {/* ========================================================= */}
+          {activeTab === "smarttrade_ai" && <SmartTradeAIDashboard />}
 
           {/* ========================================================= */}
           {/* TAB 10: SETTINGS                                          */}

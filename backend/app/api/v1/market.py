@@ -579,6 +579,54 @@ async def reset_setup_tracker():
     }
 
 
+# =========================================================================
+# SMARTTRADE AI: 5-MINUTE CANDLE PREDICTION, BACKTEST & WATCHLIST API
+# =========================================================================
+
+@router.get("/smarttrade/overview")
+async def get_smarttrade_ai_overview(
+    symbol: str = Query("NIFTY 50", description="NIFTY 50, BANK NIFTY, or NSE Stock symbol"),
+    capital: float = Query(100000.0, ge=1000.0, description="Virtual capital for backtest & P&L simulator"),
+    risk_pct: float = Query(1.0, ge=0.25, le=5.0, description="Risk per trade %"),
+    slippage_pct: float = Query(0.02, ge=0.0, le=0.5, description="Slippage % per leg"),
+):
+    """
+    Returns SmartTrade AI 5-minute next-candle prediction, multi-indicator technicals,
+    Spot-vs-Options strategy (for indices), unseen walk-forward backtest report,
+    daily P&L simulator, prediction accuracy tracker, and 4-phase readiness status.
+    """
+    from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+    return smarttrade_ai_engine.get_overview(
+        symbol=symbol,
+        capital=capital,
+        risk_pct=risk_pct,
+        slippage_pct=slippage_pct,
+    )
+
+
+@router.get("/smarttrade/watchlist")
+async def get_smarttrade_ai_watchlist(
+    symbols: Optional[str] = Query(None, description="Comma-separated symbols (optional)"),
+):
+    """
+    Returns live 5-minute AI candle predictions across NIFTY 50, BANK NIFTY, and NSE stocks.
+    """
+    from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+    sym_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
+    return {"watchlist": smarttrade_ai_engine.get_watchlist(sym_list)}
+
+
+@router.post("/smarttrade/telegram-alert")
+async def send_smarttrade_telegram_alert(payload: Optional[dict] = None):
+    """
+    Sends (or previews) the current SmartTrade AI 5m signal to Telegram.
+    """
+    from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+    symbol = (payload or {}).get("symbol", "NIFTY 50")
+    return await smarttrade_ai_engine.send_telegram_alert(symbol=symbol)
+
+
+
 
 
 
