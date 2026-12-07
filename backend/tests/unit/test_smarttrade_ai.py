@@ -132,3 +132,15 @@ def test_smarttrade_ai_nifty100_930_discovery_and_post_930_entry_only(monkeypatc
     assert post_syms == {"HDFCBANK"}  # Only entry-ready NIFTY 100 stock!
     assert "TCS" not in post_syms
     assert "FAKE_NON_N100" not in post_syms
+
+
+def test_smarttrade_ai_morning_few_bars_no_nan():
+    """Validates compute_features handles early morning 09:30 live sessions (<5 bars) with zero NaNs."""
+    import pandas as pd
+    df_morning = pd.DataFrame([
+        {"timestamp": datetime(2026, 12, 7, 9, 15, tzinfo=IST), "open": 1700.0, "high": 1706.0, "low": 1698.0, "close": 1704.0, "volume": 120000.0},
+        {"timestamp": datetime(2026, 12, 7, 9, 20, tzinfo=IST), "open": 1704.0, "high": 1712.0, "low": 1703.0, "close": 1711.0, "volume": 150000.0},
+        {"timestamp": datetime(2026, 12, 7, 9, 25, tzinfo=IST), "open": 1711.0, "high": 1718.0, "low": 1710.0, "close": 1716.0, "volume": 180000.0},
+    ])
+    feat = smarttrade_ai_engine.compute_features(df_morning)
+    assert not feat[["rsi_14", "atr_14", "support", "resistance", "vwap", "sr_position"]].isna().any().any()

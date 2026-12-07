@@ -838,7 +838,12 @@ class StockScreenerService:
             if (now_utc - fetched_at).total_seconds() < 60.0:
                 return candles
 
-        key = self.UPSTOX_EQUITY_KEYS.get(symbol, f"NSE_EQ|{symbol}")
+        if symbol in ("NIFTY 50", "NIFTY"):
+            key = "NSE_INDEX|Nifty 50"
+        elif symbol in ("BANK NIFTY", "BANKNIFTY", "NIFTY BANK"):
+            key = "NSE_INDEX|Nifty Bank"
+        else:
+            key = self.UPSTOX_EQUITY_KEYS.get(symbol, f"NSE_EQ|{symbol}")
         encoded_key = urllib.parse.quote(key, safe="")
         url = f"https://api.upstox.com/v2/historical-candle/intraday/{encoded_key}/1minute"
         headers = {

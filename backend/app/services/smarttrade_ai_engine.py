@@ -126,16 +126,15 @@ class SmartTradeAIEngine:
                 # Fallback: try live Upstox intraday candles for NSE stocks
                 base_5m = pd.DataFrame()
 
-        # Attempt to pull live Upstox intraday 1m candles if session/token active
+        # Attempt to pull live Upstox intraday 1m candles if Upstox live feed is active
+        # Supports NIFTY 50, BANK NIFTY, and all NIFTY 100 stocks
         live_5m = pd.DataFrame()
         try:
             from app.services.stock_screener import stock_screener_service
-            up_sym = sym if sym not in ("NIFTY 50", "BANK NIFTY") else None
-            if up_sym:
-                c1m = stock_screener_service.fetch_intraday_candles(up_sym)
-                if c1m:
-                    live_5m = resample_candles_df(pd.DataFrame(c1m), "5m")
-                    source_label = "UPSTOX_LIVE_5M"
+            c1m = stock_screener_service.fetch_intraday_candles(sym)
+            if c1m:
+                live_5m = resample_candles_df(pd.DataFrame(c1m), "5m")
+                source_label = "UPSTOX_LIVE_5M"
         except Exception:
             pass
 
@@ -217,23 +216,23 @@ class SmartTradeAIEngine:
         df["ema21_50_spread_pct"] = ((df["ema_21"] - df["ema_50"]) / df["ema_50"].replace(0.0, 1.0)) * 100.0
 
         # 5. Volume Ratio (vs 20-bar 5m SMA)
-        vol_sma20 = vol.rolling(20, min_periods=5).mean().fillna(vol)
+        vol_sma20 = vol.rolling(20, min_periods=1).mean().fillna(vol)
         df["volume_ratio"] = (vol / vol_sma20.replace(0.0, 1.0)).clip(0.1, 5.0)
 
-        # 6. Support & Resistance (20-bar rolling swing low/high)
-        df["support"] = low.rolling(20, min_periods=5).min().bfill()
-        df["resistance"] = high.rolling(20, min_periods=5).max().bfill()
+        # 6. Support & Resistance (20-bar rolling swing low/high, safe for <5 morning bars)
+        df["support"] = low.rolling(20, min_periods=1).min().bfill().fillna(low)
+        df["resistance"] = high.rolling(20, min_periods=1).max().bfill().fillna(high)
         sr_span = (df["resistance"] - df["support"]).replace(0.0, 1.0)
-        df["sr_position"] = ((close - df["support"]) / sr_span).clip(0.0, 1.0)
+        df["sr_position"] = ((close - df["support"]) / sr_span).clip(0.0, 1.0).fillna(0.5)
 
-        # 7. ATR (14)
+        # 7. ATR (14) — min_periods=1 so early 09:20-10:25 live bars never produce NaN
         prev_close = close.shift(1).fillna(open_p)
         tr = pd.concat([
             (high - low),
             (high - prev_close).abs(),
             (low - prev_close).abs(),
         ], axis=1).max(axis=1)
-        df["atr_14"] = tr.ewm(alpha=1.0 / 14.0, min_periods=14, adjust=False).mean().bfill()
+        df["atr_14"] = tr.ewm(alpha=1.0 / 14.0, min_periods=1, adjust=False).mean().bfill().fillna(tr)
         df["atr_pct"] = (df["atr_14"] / close.replace(0.0, 1.0)) * 100.0
 
         # 8. Candle microstructure & momentum returns
@@ -919,7 +918,12 @@ class SmartTradeAIEngine:
             })
 
         from app.config import settings
+        from app.services.stock_screener import stock_screener_service
         telegram_configured = bool(settings.TELEGRAM_BOT_TOKEN and settings.TELEGRAM_CHAT_ID)
+        upstox_token_configured = bool(
+            settings.MARKET_DATA_PROVIDER.upper() == "UPSTOX" and settings.UPSTOX_ACCESS_TOKEN
+        )
+        upstox_live_active = bool(getattr(stock_screener_service, "_last_quotes_from_upstox", False))
 
         phases = [
             {
@@ -969,6 +973,13 @@ class SmartTradeAIEngine:
             "recent_5m_candles": list(reversed(recent_bars)),
             "phases": phases,
             "telegram_configured": telegram_configured,
+            "upstox_token_configured": upstox_token_configured,
+            "upstox_live_active": upstox_live_active,
+            "refresh_intervals": {
+                "backend_quotes_sec": 4,
+                "candles_cache_sec": 60,
+                "ui_auto_refresh_sec": 15,
+            },
         }
 
     def get_watchlist(

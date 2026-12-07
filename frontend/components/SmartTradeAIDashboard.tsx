@@ -42,6 +42,7 @@ export const SmartTradeAIDashboard: React.FC = () => {
   const [subView, setSubView] = useState<"watchlist" | "candles" | "backtest" | "phases">("watchlist");
   const [telegramResult, setTelegramResult] = useState<any>(null);
   const [sendingAlert, setSendingAlert] = useState<boolean>(false);
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
 
   const fetchOverview = useCallback(async () => {
     try {
@@ -88,6 +89,16 @@ export const SmartTradeAIDashboard: React.FC = () => {
   useEffect(() => {
     fetchWatchlist();
   }, [fetchWatchlist]);
+
+  // Auto-refresh every 15 seconds for live Upstox 5m prediction & NIFTY 100 updates
+  useEffect(() => {
+    if (!autoRefresh) return;
+    const timer = setInterval(() => {
+      fetchOverview();
+      fetchWatchlist();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [autoRefresh, fetchOverview, fetchWatchlist]);
 
   const handleSendTelegram = async () => {
     try {
@@ -159,15 +170,43 @@ export const SmartTradeAIDashboard: React.FC = () => {
                       {overview.data_source}
                     </span>
                   )}
+                  {overview && (
+                    <span
+                      className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                        overview.upstox_live_active
+                          ? "bg-emerald-950/80 text-emerald-300 border-emerald-700/70"
+                          : overview.upstox_token_configured
+                          ? "bg-amber-950/70 text-amber-300 border-amber-700/60"
+                          : "bg-rose-950/70 text-rose-300 border-rose-700/60"
+                      }`}
+                    >
+                      {overview.upstox_live_active
+                        ? "UPSTOX LIVE CONNECTED"
+                        : overview.upstox_token_configured
+                        ? "UPSTOX TOKEN SET (HISTORICAL / OFF-HOURS)"
+                        : "UPSTOX TOKEN MISSING"}
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-400">
-                  NIFTY 50 • BANK NIFTY (Spot + F&amp;O Options) • NSE Stocks — Multi-Indicator + ML Next-Candle Prediction
+                  NIFTY 50 • BANK NIFTY (Spot + F&amp;O Options) • NIFTY 100 Stocks — Quotes: 4s | 5m Candles: 60s | UI Auto-Refresh: 15s
                 </p>
               </div>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={() => setAutoRefresh((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-mono transition-colors cursor-pointer ${
+                autoRefresh
+                  ? "bg-emerald-950/60 border-emerald-700/70 text-emerald-300"
+                  : "bg-slate-900 border-slate-700 text-slate-400"
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>{autoRefresh ? "Auto: 15s ON" : "Auto: PAUSED"}</span>
+            </button>
             <button
               onClick={handleSendTelegram}
               disabled={sendingAlert || !pred}
