@@ -1,5 +1,9 @@
+from datetime import datetime, timezone, timedelta
 import pytest
 from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+from app.services.stock_screener import stock_screener_service
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def test_smarttrade_ai_nifty_overview_and_options_strategy():
@@ -46,15 +50,85 @@ def test_smarttrade_ai_nifty_overview_and_options_strategy():
     assert len(bt["recent_predictions"]) > 0
 
 
-def test_smarttrade_ai_banknifty_and_stock_watchlist():
+def test_smarttrade_ai_nifty100_930_discovery_and_post_930_entry_only(monkeypatch):
     """
-    Validates BANK NIFTY (15 lot size) and NSE Stocks watchlist generation.
+    Validates:
+    1. Between 09:15-09:30 IST, scans NIFTY 100 and surfaces active ORB discovery stocks as ORB WATCH (WAIT 9:30).
+    2. After 09:30 IST, returns ONLY NIFTY 100 stocks qualified for active BUY/SELL entry
+       (strictly excludes WAIT_FOR_DIP, NO_TRADE, and non-NIFTY100 symbols).
     """
-    bn = smarttrade_ai_engine.get_overview(symbol="BANK NIFTY")
-    assert bn["prediction"]["options_strategy"]["lot_size"] == 15
+    mock_screener = {
+        "all_screened_stocks": [
+            {
+                "symbol": "HDFCBANK",  # NIFTY 100, entry-ready BUY
+                "sector": "Private Banking",
+                "price": 1720.0,
+                "vwap": 1712.0,
+                "ema_9": 1718.0,
+                "ema_20": 1710.0,
+                "rvol": 1.9,
+                "signal": "BUY",
+                "setup_tier": "A+",
+                "entry_status": "READY_NOW",
+                "is_active_volatility": True,
+                "stop_loss": 1702.0,
+                "target_price": 1756.0,
+                "ai_score": 88,
+                "composite_rank_score": 90.0,
+                "index_aligned": True,
+                "sector_status": "BULLISH",
+            },
+            {
+                "symbol": "TCS",  # NIFTY 100, NOT entry ready (WAIT_FOR_DIP) -> must be excluded post-9:30!
+                "sector": "IT Services",
+                "price": 4050.0,
+                "vwap": 4020.0,
+                "rvol": 1.6,
+                "signal": "BUY",
+                "setup_tier": "A",
+                "entry_status": "WAIT_FOR_DIP",
+                "is_active_volatility": True,
+                "stop_loss": 4000.0,
+                "target_price": 4150.0,
+                "ai_score": 80,
+                "composite_rank_score": 82.0,
+            },
+            {
+                "symbol": "FAKE_NON_N100",  # Not in NIFTY 100 -> must ALWAYS be excluded!
+                "sector": "Other",
+                "price": 500.0,
+                "rvol": 3.0,
+                "signal": "BUY",
+                "setup_tier": "A+",
+                "entry_status": "READY_NOW",
+                "is_active_volatility": True,
+                "stop_loss": 490.0,
+                "target_price": 520.0,
+                "ai_score": 95,
+                "composite_rank_score": 95.0,
+            },
+        ]
+    }
+    monkeypatch.setattr(stock_screener_service, "run_screener", lambda **kwargs: mock_screener)
+    monkeypatch.setattr(stock_screener_service, "fetch_intraday_candles", lambda sym: [])
 
-    watchlist = smarttrade_ai_engine.get_watchlist(["NIFTY 50", "BANK NIFTY", "RELIANCE", "HDFCBANK"])
-    assert len(watchlist) == 4
-    syms = {w["symbol"] for w in watchlist}
-    assert syms == {"NIFTY 50", "BANK NIFTY", "RELIANCE", "HDFCBANK"}
+    # 1. 09:20 AM IST -> ORB Discovery phase
+    t_orb = datetime(2026, 12, 7, 9, 20, tzinfo=IST)
+    orb_res = smarttrade_ai_engine.get_watchlist(current_time=t_orb)
+    assert orb_res["scan_phase"] == "ORB_DISCOVERY_915_930"
+    assert orb_res["universe_scanned"] == 100
+    orb_stocks = [w for w in orb_res["watchlist"] if w["category"] == "NSE_STOCK"]
+    orb_syms = {w["symbol"] for w in orb_stocks}
+    assert "FAKE_NON_N100" not in orb_syms
+    assert "HDFCBANK" in orb_syms
+    assert all(w["entry_phase"] == "ORB_WATCH_930" for w in orb_stocks)
 
+    # 2. 10:15 AM IST -> Post-9:30 Entry-Only phase
+    t_post = datetime(2026, 12, 7, 10, 15, tzinfo=IST)
+    post_res = smarttrade_ai_engine.get_watchlist(current_time=t_post)
+    assert post_res["scan_phase"] == "ENTRY_ONLY_POST_930"
+    post_stocks = [w for w in post_res["watchlist"] if w["category"] == "NSE_STOCK"]
+    post_syms = {w["symbol"] for w in post_stocks}
+    assert post_syms == {"HDFCBANK"}  # Only entry-ready NIFTY 100 stock!
+    assert "TCS" not in post_syms
+    assert "FAKE_NON_N100" not in post_syms

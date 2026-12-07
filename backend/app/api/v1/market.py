@@ -609,11 +609,13 @@ async def get_smarttrade_ai_watchlist(
     symbols: Optional[str] = Query(None, description="Comma-separated symbols (optional)"),
 ):
     """
-    Returns live 5-minute AI candle predictions across NIFTY 50, BANK NIFTY, and NSE stocks.
+    Scans all 100 NIFTY 100 stocks + NIFTY 50 & BANK NIFTY:
+    - 09:15-09:30 IST: discovers top NIFTY 100 ORB setups
+    - Post 09:30 IST: returns ONLY NIFTY 100 stocks qualified for active BUY/SELL entry
     """
     from app.services.smarttrade_ai_engine import smarttrade_ai_engine
     sym_list = [s.strip() for s in symbols.split(",") if s.strip()] if symbols else None
-    return {"watchlist": smarttrade_ai_engine.get_watchlist(sym_list)}
+    return smarttrade_ai_engine.get_watchlist(sym_list)
 
 
 @router.post("/smarttrade/telegram-alert")

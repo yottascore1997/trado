@@ -21,18 +21,7 @@ import {
   Eye,
 } from "lucide-react";
 
-const MARKET_PRESETS = [
-  "NIFTY 50",
-  "BANK NIFTY",
-  "RELIANCE",
-  "HDFCBANK",
-  "TCS",
-  "INFY",
-  "TATASTEEL",
-  "SBIN",
-  "ICICIBANK",
-  "BANKBARODA",
-];
+const INDEX_PRESETS = ["NIFTY 50", "BANK NIFTY"];
 
 export const SmartTradeAIDashboard: React.FC = () => {
   const [symbol, setSymbol] = useState<string>("NIFTY 50");
@@ -42,6 +31,12 @@ export const SmartTradeAIDashboard: React.FC = () => {
 
   const [overview, setOverview] = useState<any>(null);
   const [watchlist, setWatchlist] = useState<any[]>([]);
+  const [scanMeta, setScanMeta] = useState<{
+    scan_phase?: string;
+    phase_message?: string;
+    universe_scanned?: number;
+    qualified_stocks_count?: number;
+  }>({});
   const [loading, setLoading] = useState<boolean>(true);
   const [watchlistLoading, setWatchlistLoading] = useState<boolean>(false);
   const [subView, setSubView] = useState<"watchlist" | "candles" | "backtest" | "phases">("watchlist");
@@ -73,6 +68,12 @@ export const SmartTradeAIDashboard: React.FC = () => {
       if (res.ok) {
         const data = await res.json();
         setWatchlist(data.watchlist || []);
+        setScanMeta({
+          scan_phase: data.scan_phase,
+          phase_message: data.phase_message,
+          universe_scanned: data.universe_scanned,
+          qualified_stocks_count: data.qualified_stocks_count,
+        });
       }
     } catch (e) {
     } finally {
@@ -188,12 +189,11 @@ export const SmartTradeAIDashboard: React.FC = () => {
           </div>
         </div>
 
-        {/* Market / Symbol Pills */}
+        {/* Dynamic Market Pills: NIFTY 50, BANK NIFTY + Only Qualified NIFTY 100 Stocks */}
         <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
           <span className="text-[11px] font-mono text-slate-400 mr-1">MARKETS:</span>
-          {MARKET_PRESETS.map((sym) => {
+          {INDEX_PRESETS.map((sym) => {
             const active = symbol === sym;
-            const isIdx = sym === "NIFTY 50" || sym === "BANK NIFTY";
             return (
               <button
                 key={sym}
@@ -201,16 +201,52 @@ export const SmartTradeAIDashboard: React.FC = () => {
                 className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer border ${
                   active
                     ? "bg-purple-600/30 text-purple-200 border-purple-400 shadow-sm shadow-purple-500/20"
-                    : isIdx
-                    ? "bg-slate-900 text-cyan-300 border-cyan-900/60 hover:border-cyan-600"
-                    : "bg-slate-900/70 text-slate-300 border-slate-800 hover:border-slate-600"
+                    : "bg-slate-900 text-cyan-300 border-cyan-900/60 hover:border-cyan-600"
                 }`}
               >
                 {sym}
               </button>
             );
           })}
+          <span className="text-[10px] font-mono text-slate-500 px-1">|</span>
+          <span className="text-[11px] font-mono text-emerald-400">
+            NIFTY 100 ({scanMeta.qualified_stocks_count ?? 0} Qualified):
+          </span>
+          {watchlist
+            .filter((w) => w.category === "NSE_STOCK")
+            .map((w) => {
+              const active = symbol === w.symbol;
+              return (
+                <button
+                  key={w.symbol}
+                  onClick={() => setSymbol(w.symbol)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold transition-all cursor-pointer border ${
+                    active
+                      ? "bg-purple-600/30 text-purple-200 border-purple-400 shadow-sm shadow-purple-500/20"
+                      : "bg-emerald-950/40 text-emerald-300 border-emerald-800/60 hover:border-emerald-500"
+                  }`}
+                >
+                  {w.symbol} • {w.action_label}
+                </button>
+              );
+            })}
+          {watchlist.filter((w) => w.category === "NSE_STOCK").length === 0 && (
+            <span className="text-[11px] font-mono text-slate-400 italic">
+              {scanMeta.scan_phase === "ORB_DISCOVERY_915_930"
+                ? "Scanning NIFTY 100 for 9:30 AM setups..."
+                : "No NIFTY 100 stock qualifies for entry right now"}
+            </span>
+          )}
         </div>
+
+        {scanMeta.phase_message && (
+          <div className="px-3 py-2 rounded-lg bg-slate-950/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+            <span className="text-cyan-300">{scanMeta.phase_message}</span>
+            <span className="text-slate-400">
+              Universe: <strong className="text-white">NIFTY 100 ({scanMeta.universe_scanned || 100} stocks)</strong>
+            </span>
+          </div>
+        )}
 
         {/* Simulator Parameters */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
@@ -571,15 +607,20 @@ export const SmartTradeAIDashboard: React.FC = () => {
             })}
           </div>
 
-          {/* SUB-VIEW 1: Multi-Stock Watchlist */}
+          {/* SUB-VIEW 1: Multi-Stock Watchlist (NIFTY 100 Dynamic Discovery & Entry-Only) */}
           {subView === "watchlist" && (
             <div className="p-5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-slate-100">
-                  Multiple Stocks &amp; Indices 5m AI Watchlist
-                </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    NIFTY 100 Entry-Only Scanner + Benchmark Indices
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    09:15–09:30 AM: Discovers active NIFTY 100 ORB candidates • Post-09:30 AM: Shows ONLY NIFTY 100 stocks with active BUY/SELL entry confirmation
+                  </p>
+                </div>
                 {watchlistLoading && (
-                  <span className="text-xs font-mono text-cyan-400">Scanning 5m bars...</span>
+                  <span className="text-xs font-mono text-cyan-400">Scanning all 100 NIFTY 100 stocks...</span>
                 )}
               </div>
               <div className="overflow-x-auto">
@@ -587,6 +628,7 @@ export const SmartTradeAIDashboard: React.FC = () => {
                   <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
                     <tr>
                       <th className="p-2.5">Market / Stock</th>
+                      <th className="p-2.5">Universe</th>
                       <th className="p-2.5">Price</th>
                       <th className="p-2.5">Next 5m</th>
                       <th className="p-2.5">Probability</th>
@@ -608,6 +650,11 @@ export const SmartTradeAIDashboard: React.FC = () => {
                         }`}
                       >
                         <td className="p-2.5 font-bold text-white">{w.symbol}</td>
+                        <td className="p-2.5">
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
+                            {w.universe || (w.category === "INDEX" ? "INDEX" : "NIFTY 100")}
+                          </span>
+                        </td>
                         <td className="p-2.5 text-cyan-300">₹{w.price}</td>
                         <td
                           className={`p-2.5 font-bold ${
