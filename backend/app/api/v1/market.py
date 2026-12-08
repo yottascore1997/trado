@@ -628,6 +628,36 @@ async def send_smarttrade_telegram_alert(payload: Optional[dict] = None):
     return await smarttrade_ai_engine.send_telegram_alert(symbol=symbol)
 
 
+@router.get("/smarttrade/today-trades")
+async def get_smarttrade_today_trades():
+    """
+    Returns Today's SmartTrade AI Profit Summary & all entered/exited stocks list.
+    """
+    from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+    return smarttrade_ai_engine.get_today_ledger()
+
+
+@router.post("/smarttrade/close-trade")
+async def close_smarttrade_trade(payload: dict):
+    """Manually closes an open SmartTrade AI position."""
+    from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+    trade_id = payload.get("trade_id")
+    if not trade_id:
+        raise HTTPException(status_code=400, detail="Missing trade_id")
+    res = smarttrade_ai_engine.manual_close_trade(trade_id)
+    if not res:
+        raise HTTPException(status_code=404, detail="SmartTrade AI position not found")
+    return res
+
+
+@router.post("/smarttrade/reset-today")
+async def reset_smarttrade_today():
+    """Resets SmartTrade AI today's live trades ledger."""
+    from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+    return {"success": True, "today_ledger": smarttrade_ai_engine.reset_today_ledger()}
+
+
+
 
 
 

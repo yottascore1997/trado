@@ -2325,6 +2325,14 @@ class StockScreenerService:
         except Exception as e:
             logger.warning(f"Error processing setup tracker tick: {e}")
 
+        # Process SmartTrade AI Live Entry/Exit & Today's Profit Ledger
+        try:
+            from app.services.smarttrade_ai_engine import smarttrade_ai_engine
+            if live_quotes:
+                smarttrade_ai_engine.process_live_tick(live_quotes, screened_stocks=screened_stocks)
+        except Exception as e:
+            logger.warning(f"Error processing SmartTrade AI live tick: {e}")
+
         market_session_info = {
             "is_active": is_active,
             "status": "MARKET_ACTIVE" if is_active else ("WEEKEND_SLEEP" if is_weekend else "OFF_HOURS_SLEEP"),

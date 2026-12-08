@@ -39,7 +39,7 @@ export const SmartTradeAIDashboard: React.FC = () => {
   }>({});
   const [loading, setLoading] = useState<boolean>(true);
   const [watchlistLoading, setWatchlistLoading] = useState<boolean>(false);
-  const [subView, setSubView] = useState<"watchlist" | "candles" | "backtest" | "phases">("watchlist");
+  const [subView, setSubView] = useState<"today_trades" | "watchlist" | "candles" | "backtest" | "phases">("today_trades");
   const [telegramResult, setTelegramResult] = useState<any>(null);
   const [sendingAlert, setSendingAlert] = useState<boolean>(false);
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true);
@@ -118,9 +118,34 @@ export const SmartTradeAIDashboard: React.FC = () => {
     }
   };
 
+  const handleCloseLiveTrade = async (tradeId: string) => {
+    try {
+      const res = await fetch(apiUrl("/api/v1/market/smarttrade/close-trade"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trade_id: tradeId }),
+      });
+      if (res.ok) {
+        fetchOverview();
+      }
+    } catch (e) {}
+  };
+
+  const handleResetToday = async () => {
+    try {
+      const res = await fetch(apiUrl("/api/v1/market/smarttrade/reset-today"), {
+        method: "POST",
+      });
+      if (res.ok) {
+        fetchOverview();
+      }
+    } catch (e) {}
+  };
+
   const pred = overview?.prediction;
   const diag = overview?.model_diagnostics;
   const bt = overview?.backtest_report;
+  const todayLedger = overview?.today_ledger;
   const ind = pred?.indicators;
   const opt = pred?.options_strategy;
   const recentCandles = overview?.recent_5m_candles || [];
@@ -619,9 +644,58 @@ export const SmartTradeAIDashboard: React.FC = () => {
             </div>
           </div>
 
+          {/* Today's Live Profit Strip (Always Visible) */}
+          {todayLedger && (
+            <div className="p-4 rounded-xl bg-slate-900/90 border border-emerald-800/40 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 font-mono text-xs">
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <div className="text-[10px] text-slate-400">AJ KA TOTAL PROFIT ({todayLedger.today_date})</div>
+                <div className={`text-base font-black mt-1 ${todayLedger.today_total_pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                  {todayLedger.today_total_pnl >= 0 ? "+" : ""}₹{todayLedger.today_total_pnl?.toFixed(2)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <div className="text-[10px] text-slate-400">REALIZED NET P&amp;L</div>
+                <div className={`text-sm font-bold mt-1 ${todayLedger.today_realized_net >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                  {todayLedger.today_realized_net >= 0 ? "+" : ""}₹{todayLedger.today_realized_net?.toFixed(2)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <div className="text-[10px] text-slate-400">LIVE UNREALIZED MTM</div>
+                <div className={`text-sm font-bold mt-1 ${todayLedger.today_unrealized_pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                  {todayLedger.today_unrealized_pnl >= 0 ? "+" : ""}₹{todayLedger.today_unrealized_pnl?.toFixed(2)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <div className="text-[10px] text-slate-400">ACTIVE / CLOSED</div>
+                <div className="text-sm font-bold text-cyan-300 mt-1">
+                  {todayLedger.active_count} Live / {todayLedger.closed_count} Exit
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800">
+                <div className="text-[10px] text-slate-400">TODAY WIN RATE</div>
+                <div className="text-sm font-bold text-purple-300 mt-1">
+                  {todayLedger.win_rate_pct}% ({todayLedger.wins}W / {todayLedger.losses}L)
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] text-slate-400">CHARGES</div>
+                  <div className="text-sm font-bold text-amber-300 mt-1">-₹{todayLedger.today_charges?.toFixed(2)}</div>
+                </div>
+                <button
+                  onClick={handleResetToday}
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300 border border-slate-700 cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Sub-Navigation for Dashboard Sections */}
           <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
             {[
+              { id: "today_trades", label: `Today's Stocks & Profit (${todayLedger?.all_today_trades?.length || 0})`, icon: Target },
               { id: "watchlist", label: "Watchlist & Live Signals", icon: Eye },
               { id: "candles", label: "Historical 5m Candles & Accuracy", icon: BarChart2 },
               { id: "backtest", label: "Unseen Backtest & Daily P&L Simulator", icon: Layers },
@@ -645,6 +719,99 @@ export const SmartTradeAIDashboard: React.FC = () => {
               );
             })}
           </div>
+
+          {/* SUB-VIEW 0: Today's All Entered & Exited Stocks + Profit List */}
+          {subView === "today_trades" && (
+            <div className="p-5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-100">
+                    Today&apos;s All Stocks Entry / Exit &amp; Profit Ledger ({todayLedger?.today_date})
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Sabhi NIFTY 100 stocks jismein aaj entry li gayi — live entry, exit/current price, trailing SL/Target 1:1/1:2 aur aaj ka profit
+                  </p>
+                </div>
+                <div className={`text-sm font-mono font-black px-3 py-1.5 rounded-lg border ${
+                  (todayLedger?.today_total_pnl || 0) >= 0
+                    ? "bg-emerald-950/60 text-emerald-300 border-emerald-700/70"
+                    : "bg-rose-950/60 text-rose-300 border-rose-700/70"
+                }`}>
+                  Today Net: {(todayLedger?.today_total_pnl || 0) >= 0 ? "+" : ""}₹{(todayLedger?.today_total_pnl || 0).toFixed(2)}
+                </div>
+              </div>
+
+              {(todayLedger?.all_today_trades || []).length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-mono">
+                    <thead className="bg-slate-950 text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="p-2.5">Stock</th>
+                        <th className="p-2.5">Side / Qty</th>
+                        <th className="p-2.5">Entry</th>
+                        <th className="p-2.5">Current / Exit</th>
+                        <th className="p-2.5">SL</th>
+                        <th className="p-2.5">T1 / T2</th>
+                        <th className="p-2.5">Status / Exit Reason</th>
+                        <th className="p-2.5">Today Profit (₹)</th>
+                        <th className="p-2.5">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {todayLedger.all_today_trades.map((tr: any) => (
+                        <tr key={tr.trade_id} className="hover:bg-slate-800/40">
+                          <td className="p-2.5">
+                            <div className="font-bold text-white">{tr.symbol}</div>
+                            <div className="text-[10px] text-slate-400">{tr.sector}</div>
+                          </td>
+                          <td className="p-2.5">
+                            <span className={`font-bold ${tr.side === "BUY" ? "text-emerald-400" : "text-rose-400"}`}>
+                              {tr.side}
+                            </span>{" "}
+                            <span className="text-slate-300">{tr.qty}</span>
+                          </td>
+                          <td className="p-2.5 text-slate-200">₹{tr.entry_price}</td>
+                          <td className="p-2.5 text-cyan-300">₹{tr.exit_or_current_price}</td>
+                          <td className="p-2.5 text-rose-400">₹{tr.stop_loss}</td>
+                          <td className="p-2.5 text-emerald-400">
+                            ₹{tr.target_1} / ₹{tr.target_2}
+                          </td>
+                          <td className="p-2.5">
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              tr.status === "ACTIVE"
+                                ? "bg-cyan-950 text-cyan-300 border border-cyan-700/60"
+                                : "bg-slate-800 text-slate-200"
+                            }`}>
+                              {tr.exit_reason}
+                            </span>
+                          </td>
+                          <td className={`p-2.5 font-extrabold ${tr.pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                            {tr.pnl >= 0 ? "+" : ""}₹{Number(tr.pnl).toFixed(2)}
+                          </td>
+                          <td className="p-2.5">
+                            {tr.status === "ACTIVE" ? (
+                              <button
+                                onClick={() => handleCloseLiveTrade(tr.trade_id)}
+                                className="px-2.5 py-1 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Exit
+                              </button>
+                            ) : (
+                              <span className="text-[10px] text-slate-500">{tr.exit_time?.slice(11, 16)}</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="py-10 text-center text-xs font-mono text-slate-400 bg-slate-950/50 rounded-lg border border-slate-800">
+                  Abhi tak aaj koi NIFTY 100 entry execute nahi hui hai (09:30 AM ke baad qualified setup aate hi automatic entry &amp; live profit yahan dikhega).
+                </div>
+              )}
+            </div>
+          )}
 
           {/* SUB-VIEW 1: Multi-Stock Watchlist (NIFTY 100 Dynamic Discovery & Entry-Only) */}
           {subView === "watchlist" && (

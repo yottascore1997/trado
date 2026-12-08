@@ -21,6 +21,7 @@ Specification:
 
 import json
 import logging
+import os
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -70,8 +71,8 @@ class SetupTrackerEngine:
             logger.warning(f"Could not load setup tracker state: {e}")
 
     def _save_persisted_state(self):
-        """Saves setup tracker state to JSON file."""
-        if not getattr(self, "persist", True):
+        """Saves setup tracker state to JSON file (skipped during pytest runs)."""
+        if not getattr(self, "persist", True) or os.environ.get("PYTEST_CURRENT_TEST"):
             return
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)

@@ -58,8 +58,8 @@ class PaperTradingEngine:
         self.recalculate_margins()
 
     def _save_persisted_state(self):
-        """Saves paper trading state so it persists permanently."""
-        if not getattr(self, "persist", True):
+        """Saves paper trading state so it persists permanently (skipped during pytest runs)."""
+        if not getattr(self, "persist", True) or os.environ.get("PYTEST_CURRENT_TEST"):
             return
         try:
             DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -296,34 +296,34 @@ class PaperTradingEngine:
                         target_dist = target - entry
                         if target_dist > 0:
                             gain_ratio = (current_price - entry) / target_dist
+                            is_opt = "CE" in sym or "PE" in sym
+                            est_charges = self._estimate_round_trip_charges(entry, entry, qty, side, is_opt=is_opt)
+                            friction = max(0.05, round((est_charges / max(qty, 1)) + 0.05, 2))
+                            be_sl = round(entry + friction, 2)
 
                             # Stage 4: Super Profit Lock (90%+ near target) -> Lock 70% of target move
                             if gain_ratio >= 0.90:
-                                lock_px = round(entry + (target_dist * 0.70), 2)
+                                lock_px = max(be_sl, round(entry + (target_dist * 0.70), 2))
                                 if lock_px > pos["stop_loss"]:
                                     pos["stop_loss"] = lock_px
                                     pos["trailing_stage"] = "PROFIT_LOCK"
                                     logger.info(f"🔒 [PROFIT LOCK 70%] {sym}: Trailing SL raised to ₹{lock_px} (near target)")
                             # Stage 3: Profit Lock (75%+ of target distance) -> Lock 50% of target move
                             elif gain_ratio >= 0.75:
-                                lock_px = round(entry + (target_dist * 0.50), 2)
+                                lock_px = max(be_sl, round(entry + (target_dist * 0.50), 2))
                                 if lock_px > pos["stop_loss"]:
                                     pos["stop_loss"] = lock_px
                                     pos["trailing_stage"] = "PROFIT_LOCK"
                                     logger.info(f"🔒 [PROFIT LOCK 50%] {sym}: Trailing SL raised to ₹{lock_px}")
                             # Stage 2: Profit Lock (50%+ of target distance) -> Lock 25% of target move
                             elif gain_ratio >= 0.50:
-                                lock_px = round(entry + (target_dist * 0.25), 2)
+                                lock_px = max(be_sl, round(entry + (target_dist * 0.25), 2))
                                 if lock_px > pos["stop_loss"]:
                                     pos["stop_loss"] = lock_px
                                     pos["trailing_stage"] = "PROFIT_LOCK"
                                     logger.info(f"🔒 [PROFIT LOCK 25%] {sym}: Trailing SL raised to ₹{lock_px} (50% target move reached)")
                             # Stage 1: True Breakeven Protection (35%+ of target distance) -> Shift SL to Entry + Exact Round-Trip Charges
                             elif gain_ratio >= 0.35:
-                                is_opt = "CE" in sym or "PE" in sym
-                                est_charges = self._estimate_round_trip_charges(entry, entry, qty, side, is_opt=is_opt)
-                                friction = max(0.05, round((est_charges / max(qty, 1)) + 0.05, 2))
-                                be_sl = round(entry + friction, 2)
                                 if pos["stop_loss"] < be_sl:
                                     pos["stop_loss"] = be_sl
                                     pos["trailing_stage"] = "BREAKEVEN"
@@ -376,34 +376,34 @@ class PaperTradingEngine:
                         target_dist = entry - target
                         if target_dist > 0:
                             gain_ratio = (entry - current_price) / target_dist
+                            is_opt = "CE" in sym or "PE" in sym
+                            est_charges = self._estimate_round_trip_charges(entry, entry, qty, side, is_opt=is_opt)
+                            friction = max(0.05, round((est_charges / max(qty, 1)) + 0.05, 2))
+                            be_sl = round(entry - friction, 2)
 
                             # Stage 4: Super Profit Lock (90%+ near target) -> Lock 70% of target move
                             if gain_ratio >= 0.90:
-                                lock_px = round(entry - (target_dist * 0.70), 2)
+                                lock_px = min(be_sl, round(entry - (target_dist * 0.70), 2))
                                 if lock_px < pos["stop_loss"]:
                                     pos["stop_loss"] = lock_px
                                     pos["trailing_stage"] = "PROFIT_LOCK"
                                     logger.info(f"🔒 [PROFIT LOCK 70%] {sym}: Trailing SL lowered to ₹{lock_px} (near target)")
                             # Stage 3: Profit Lock (75%+ of target distance) -> Lock 50% of target move
                             elif gain_ratio >= 0.75:
-                                lock_px = round(entry - (target_dist * 0.50), 2)
+                                lock_px = min(be_sl, round(entry - (target_dist * 0.50), 2))
                                 if lock_px < pos["stop_loss"]:
                                     pos["stop_loss"] = lock_px
                                     pos["trailing_stage"] = "PROFIT_LOCK"
                                     logger.info(f"🔒 [PROFIT LOCK 50%] {sym}: Trailing SL lowered to ₹{lock_px}")
                             # Stage 2: Profit Lock (50%+ of target distance) -> Lock 25% of target move
                             elif gain_ratio >= 0.50:
-                                lock_px = round(entry - (target_dist * 0.25), 2)
+                                lock_px = min(be_sl, round(entry - (target_dist * 0.25), 2))
                                 if lock_px < pos["stop_loss"]:
                                     pos["stop_loss"] = lock_px
                                     pos["trailing_stage"] = "PROFIT_LOCK"
                                     logger.info(f"🔒 [PROFIT LOCK 25%] {sym}: Trailing SL lowered to ₹{lock_px} (50% target move reached)")
                             # Stage 1: True Breakeven Protection (35%+ of target distance) -> Shift SL to Entry - Exact Round-Trip Charges
                             elif gain_ratio >= 0.35:
-                                is_opt = "CE" in sym or "PE" in sym
-                                est_charges = self._estimate_round_trip_charges(entry, entry, qty, side, is_opt=is_opt)
-                                friction = max(0.05, round((est_charges / max(qty, 1)) + 0.05, 2))
-                                be_sl = round(entry - friction, 2)
                                 if pos["stop_loss"] > be_sl:
                                     pos["stop_loss"] = be_sl
                                     pos["trailing_stage"] = "BREAKEVEN"
@@ -727,6 +727,11 @@ class PaperTradingEngine:
             entry_status = setup.get("entry_status")
             if entry_status in ("WAIT_FOR_DIP", "EXTENDED_MISSED", "NO_TRADE") or setup.get("is_extended", False):
                 logger.info(f"🚫 [SWEET-SPOT RETEST GUARD] {sym}: Awaiting retest/dip (entry_status={entry_status}).")
+                continue
+
+            # 5m Candle Verification Guard (Live Upstox equities must have confirmed 5m candles)
+            if setup.get("candles_verified") is False:
+                logger.info(f"🚫 [5M CANDLE GUARD] {sym}: 5m intraday candles not yet verified.")
                 continue
 
             # Candle Wick Trap Guard: Never enter if upper rejection wick (BUY) or lower absorption wick (SELL)

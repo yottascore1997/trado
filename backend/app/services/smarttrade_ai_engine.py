@@ -15,7 +15,10 @@ Covers:
 
 from __future__ import annotations
 
+import json
+import os
 import threading
+import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -30,6 +33,7 @@ from app.services.market_data.resampler import resample_candles_df
 
 IST = timezone(timedelta(hours=5, minutes=30))
 DATA_DIR = Path(__file__).resolve().parent.parent.parent.parent / "data"
+STATE_FILE = Path(__file__).resolve().parent.parent.parent / "data" / "smarttrade_ai_state.json"
 
 CSV_DATASET_MAP: Dict[str, str] = {
     "NIFTY 50": "nifty_backtest_6m_1m.csv",
@@ -63,10 +67,42 @@ class SmartTradeAIEngine:
     data with brokerage/STT/slippage, and generates live confirmation-gated signals.
     """
 
-    def __init__(self):
+    def __init__(self, persist: bool = True, capital: float = 100000.0):
         self._lock = threading.RLock()
+        self.persist = persist
+        self.capital = capital
         self._model_cache: Dict[str, Dict[str, Any]] = {}
         self._df_cache: Dict[str, pd.DataFrame] = {}
+        self.active_trades: List[Dict[str, Any]] = []
+        self.closed_trades: List[Dict[str, Any]] = []
+        if self.persist:
+            self._load_state()
+
+    def _load_state(self):
+        try:
+            if STATE_FILE.is_file():
+                with open(STATE_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        self.active_trades = data.get("active_trades", [])
+                        self.closed_trades = data.get("closed_trades", [])
+        except Exception as e:
+            logger.warning(f"Could not load SmartTrade AI state: {e}")
+
+    def _save_state(self):
+        if not self.persist or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+        try:
+            STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "active_trades": self.active_trades,
+                "closed_trades": self.closed_trades[-200:],
+                "last_updated": datetime.now(timezone.utc).isoformat(),
+            }
+            with open(STATE_FILE, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+        except Exception as e:
+            logger.warning(f"Could not save SmartTrade AI state: {e}")
 
     @staticmethod
     def _normalize_symbol(symbol: str) -> str:
@@ -402,48 +438,55 @@ class SmartTradeAIEngine:
         else:
             confidence = "Low"
 
+        is_index = symbol in ("NIFTY 50", "BANK NIFTY")
+        is_extended_from_vwap = abs(float(row["vwap_dist_pct"])) > (0.85 if not is_index else 0.75)
+
         # Multi-indicator confluence checks (never depend on 1 indicator!)
         bull_checks = {
-            "ML Bullish Edge (>=56%)": up_pct >= 56.0,
+            "ML Bullish Edge (>=58%)": up_pct >= 58.0,
             "Price > VWAP Strength": price > vwap,
-            "EMA 9 > EMA 21 Trend": ema9 > ema21,
+            "EMA 9 > EMA 21 > EMA 50 Trend": (ema9 > ema21) and (ema21 >= ema50 or price > ema50),
             "MACD Histogram > 0": macd_hist > 0,
-            "RSI Bullish Zone (45-72)": 45.0 <= rsi <= 72.0,
-            "Volume Confirmation (>=0.95x)": vol_ratio >= 0.95,
+            "RSI Bullish Zone (48-70)": 48.0 <= rsi <= 70.0,
+            "Volume + Non-Extended VWAP": (vol_ratio >= 1.10) and (not is_extended_from_vwap),
         }
         bear_checks = {
-            "ML Bearish Edge (>=56%)": down_pct >= 56.0,
+            "ML Bearish Edge (>=58%)": down_pct >= 58.0,
             "Price < VWAP Weakness": price < vwap,
-            "EMA 9 < EMA 21 Trend": ema9 < ema21,
+            "EMA 9 < EMA 21 < EMA 50 Trend": (ema9 < ema21) and (ema21 <= ema50 or price < ema50),
             "MACD Histogram < 0": macd_hist < 0,
-            "RSI Bearish Zone (28-55)": 28.0 <= rsi <= 55.0,
-            "Volume Confirmation (>=0.95x)": vol_ratio >= 0.95,
+            "RSI Bearish Zone (30-52)": 30.0 <= rsi <= 52.0,
+            "Volume + Non-Extended VWAP": (vol_ratio >= 1.10) and (not is_extended_from_vwap),
         }
 
         bull_score = sum(1 for v in bull_checks.values() if v)
         bear_score = sum(1 for v in bear_checks.values() if v)
 
-        is_index = symbol in ("NIFTY 50", "BANK NIFTY")
-        sl_dist = round(max(atr * 1.25, price * 0.0020), 2)
+        # Structural SL floor: min 1.8x ATR or 0.45% for stocks / 0.25% for indices so 5m wicks don't clip SL
+        min_pct_floor = 0.0025 if is_index else 0.0045
+        sl_dist = round(max(atr * 1.80, price * min_pct_floor), 2)
 
-        if bull_score >= 5 and up_pct >= 56.0:
+        if bull_score >= 5 and up_pct >= 58.0 and not is_extended_from_vwap:
             trade_signal = "BUY"
             action_label = "BUY CE" if is_index else "BUY"
-            entry_price = round(float(row["high"]), 2)
-            stop_loss = round(max(support - (atr * 0.25), price - sl_dist), 2)
+            entry_price = price
+            # Never clip SL tighter than sl_dist; widen slightly to support only within 2.5x ATR
+            support_sl = round(support - (atr * 0.25), 2)
+            stop_loss = round(max(price - (atr * 2.5), min(price - sl_dist, support_sl)), 2)
             risk_pts = max(0.5, round(entry_price - stop_loss, 2))
-            target_1 = round(entry_price + risk_pts, 2)       # 1:1 R:R
-            target_2 = round(entry_price + (risk_pts * 2), 2) # 1:2 R:R
+            target_1 = round(entry_price + risk_pts, 2)        # Exact 1:1 R:R from entry
+            target_2 = round(entry_price + (risk_pts * 2.0), 2) # Exact 1:2 R:R from entry
             exit_status = "HOLD" if price > vwap and ema9 > ema21 else "WAIT"
             reason = f"{bull_score}/6 bullish factors aligned (ML {up_pct}% UP, RSI {rsi:.1f}, Price > VWAP)"
-        elif bear_score >= 5 and down_pct >= 56.0:
+        elif bear_score >= 5 and down_pct >= 58.0 and not is_extended_from_vwap:
             trade_signal = "SELL"
             action_label = "BUY PE" if is_index else "SELL"
-            entry_price = round(float(row["low"]), 2)
-            stop_loss = round(min(resistance + (atr * 0.25), price + sl_dist), 2)
+            entry_price = price
+            res_sl = round(resistance + (atr * 0.25), 2)
+            stop_loss = round(min(price + (atr * 2.5), max(price + sl_dist, res_sl)), 2)
             risk_pts = max(0.5, round(stop_loss - entry_price, 2))
-            target_1 = round(entry_price - risk_pts, 2)       # 1:1 R:R
-            target_2 = round(entry_price - (risk_pts * 2), 2) # 1:2 R:R
+            target_1 = round(entry_price - risk_pts, 2)        # Exact 1:1 R:R from entry
+            target_2 = round(entry_price - (risk_pts * 2.0), 2) # Exact 1:2 R:R from entry
             exit_status = "HOLD" if price < vwap and ema9 < ema21 else "WAIT"
             reason = f"{bear_score}/6 bearish factors aligned (ML {down_pct}% DOWN, RSI {rsi:.1f}, Price < VWAP)"
         else:
@@ -456,7 +499,7 @@ class SmartTradeAIEngine:
             exit_status = "WAIT"
             reason = (
                 f"Awaiting confirmation: Bullish {bull_score}/6, Bearish {bear_score}/6 "
-                f"(ML {up_pct}% UP). Trade only triggers when >=5/6 filters & next candle confirm."
+                f"(ML {up_pct}% UP). Trade only triggers when >=5/6 filters & 58%+ ML confirm."
             )
 
         # Dedicated Index Spot vs F&O Options Strategy
@@ -576,6 +619,7 @@ class SmartTradeAIEngine:
         active: Optional[Dict[str, Any]] = None
         last_trade_day: Optional[str] = None
         trades_in_day = 0
+        losses_in_day = 0
 
         for idx, row in unseen_df.iterrows():
             ts_str = str(row["timestamp"])
@@ -583,6 +627,7 @@ class SmartTradeAIEngine:
             if day_str != last_trade_day:
                 last_trade_day = day_str
                 trades_in_day = 0
+                losses_in_day = 0
 
             # Track EOD flag (~15:15 IST)
             ts_obj = pd.to_datetime(row["timestamp"])
@@ -601,9 +646,31 @@ class SmartTradeAIEngine:
                 exit_reason = None
 
                 if side == "BUY":
+                    # Trail SL to Breakeven+charges once Target 1 (1:1) is reached, and lock +0.75R at 1.5R
+                    risk_r = max(0.5, entry_px - active["initial_sl"])
+                    if c_high >= entry_px + (risk_r * 1.5):
+                        lock_sl = round(entry_px + (risk_r * 0.75), 2)
+                        if lock_sl > active["stop_loss"]:
+                            active["stop_loss"] = lock_sl
+                            active["trailing_stage"] = "PROFIT_LOCK"
+                    elif c_high >= active["target_1"] and active["trailing_stage"] == "INITIAL":
+                        # Book 50% partial profit at Target 1 (1:1) and trail remaining 50% to True Breakeven
+                        half_qty = qty // 2
+                        if half_qty >= 1:
+                            t1_px = round(active["target_1"] - slip_per_sh, 2)
+                            active["partial_gross"] = round((t1_px - entry_px) * half_qty, 2)
+                            active["partial_qty"] = half_qty
+                            active["qty"] = qty - half_qty
+                        est_chg = self._compute_charges(entry_px, entry_px, qty, side)
+                        be_px = round(entry_px + (est_chg / max(qty, 1)) + 0.05, 2)
+                        if be_px > active["stop_loss"]:
+                            active["stop_loss"] = be_px
+                            active["trailing_stage"] = "BREAKEVEN"
+
                     if c_low <= active["stop_loss"]:
                         exit_px = round(active["stop_loss"] - slip_per_sh, 2)
-                        exit_reason = "SL_HIT"
+                        stage = active.get("trailing_stage", "INITIAL")
+                        exit_reason = "TRAILING_PROFIT_LOCK" if stage == "PROFIT_LOCK" else ("TARGET_1_BE" if stage == "BREAKEVEN" else "SL_HIT")
                     elif c_high >= active["target_2"]:
                         exit_px = round(active["target_2"] - slip_per_sh, 2)
                         exit_reason = "TARGET_2_HIT"
@@ -611,9 +678,29 @@ class SmartTradeAIEngine:
                         exit_px = round(c_close - slip_per_sh, 2)
                         exit_reason = "EOD_SQUARE_OFF"
                 else:
+                    risk_r = max(0.5, active["initial_sl"] - entry_px)
+                    if c_low <= entry_px - (risk_r * 1.5):
+                        lock_sl = round(entry_px - (risk_r * 0.75), 2)
+                        if lock_sl < active["stop_loss"]:
+                            active["stop_loss"] = lock_sl
+                            active["trailing_stage"] = "PROFIT_LOCK"
+                    elif c_low <= active["target_1"] and active["trailing_stage"] == "INITIAL":
+                        half_qty = qty // 2
+                        if half_qty >= 1:
+                            t1_px = round(active["target_1"] + slip_per_sh, 2)
+                            active["partial_gross"] = round((entry_px - t1_px) * half_qty, 2)
+                            active["partial_qty"] = half_qty
+                            active["qty"] = qty - half_qty
+                        est_chg = self._compute_charges(entry_px, entry_px, qty, side)
+                        be_px = round(entry_px - (est_chg / max(qty, 1)) - 0.05, 2)
+                        if be_px < active["stop_loss"]:
+                            active["stop_loss"] = be_px
+                            active["trailing_stage"] = "BREAKEVEN"
+
                     if c_high >= active["stop_loss"]:
                         exit_px = round(active["stop_loss"] + slip_per_sh, 2)
-                        exit_reason = "SL_HIT"
+                        stage = active.get("trailing_stage", "INITIAL")
+                        exit_reason = "TRAILING_PROFIT_LOCK" if stage == "PROFIT_LOCK" else ("TARGET_1_BE" if stage == "BREAKEVEN" else "SL_HIT")
                     elif c_low <= active["target_2"]:
                         exit_px = round(active["target_2"] + slip_per_sh, 2)
                         exit_reason = "TARGET_2_HIT"
@@ -622,10 +709,15 @@ class SmartTradeAIEngine:
                         exit_reason = "EOD_SQUARE_OFF"
 
                 if exit_px is not None and exit_reason is not None:
-                    gross = round((exit_px - entry_px) * qty if side == "BUY" else (entry_px - exit_px) * qty, 2)
-                    charges = self._compute_charges(entry_px, exit_px, qty, side)
-                    slip_cost = round(slip_per_sh * 2.0 * qty, 2)
+                    rem_qty = active["qty"]
+                    total_qty = rem_qty + active.get("partial_qty", 0)
+                    rem_gross = round((exit_px - entry_px) * rem_qty if side == "BUY" else (entry_px - exit_px) * rem_qty, 2)
+                    gross = round(active.get("partial_gross", 0.0) + rem_gross, 2)
+                    charges = self._compute_charges(entry_px, exit_px, total_qty, side)
+                    slip_cost = round(slip_per_sh * 2.0 * total_qty, 2)
                     net = round(gross - charges, 2)
+                    if net < 0:
+                        losses_in_day += 1
                     equity = round(equity + net, 2)
                     peak_equity = max(peak_equity, equity)
                     dd = ((peak_equity - equity) / max(peak_equity, 1.0)) * 100.0
@@ -667,8 +759,8 @@ class SmartTradeAIEngine:
                     active = None
                 continue
 
-            # New Entry evaluation on unseen 5m bar (09:30 - 14:45, max 3 trades/day)
-            if is_eod or trades_in_day >= 3:
+            # New Entry evaluation on unseen 5m bar (09:30 - 14:45, max 3 trades/day, max 2 losses/day circuit breaker)
+            if is_eod or trades_in_day >= 3 or losses_in_day >= 2:
                 continue
             if ts_obj.hour < 9 or (ts_obj.hour == 9 and ts_obj.minute < 30) or (ts_obj.hour == 14 and ts_obj.minute >= 45) or ts_obj.hour >= 15:
                 continue
@@ -682,6 +774,9 @@ class SmartTradeAIEngine:
                 exec_entry = round(c_close + slip_sh if side == "BUY" else c_close - slip_sh, 2)
                 sl_px = sig["stop_loss"]
                 risk_per_sh = max(0.5, abs(exec_entry - sl_px))
+                # Recompute T1 (1:1) and T2 (1:2) cleanly around actual exec_entry
+                t1_px = round(exec_entry + risk_per_sh if side == "BUY" else exec_entry - risk_per_sh, 2)
+                t2_px = round(exec_entry + (risk_per_sh * 2.0) if side == "BUY" else exec_entry - (risk_per_sh * 2.0), 2)
                 max_risk_rs = equity * (risk_pct / 100.0)
                 qty_risk = max(1, int(max_risk_rs / risk_per_sh))
                 qty_margin = max(1, int((equity * 2.0) / max(exec_entry, 1.0)))
@@ -692,9 +787,11 @@ class SmartTradeAIEngine:
                     "qty": qty,
                     "entry_time": ts_str[:16],
                     "entry_price": exec_entry,
+                    "initial_sl": sl_px,
                     "stop_loss": sl_px,
-                    "target_1": sig["target_1"],
-                    "target_2": sig["target_2"],
+                    "trailing_stage": "INITIAL",
+                    "target_1": t1_px,
+                    "target_2": t2_px,
                     "ml_prob_pct": sig["dominant_probability_pct"],
                 }
                 in_pos = True
@@ -980,6 +1077,7 @@ class SmartTradeAIEngine:
                 "candles_cache_sec": 60,
                 "ui_auto_refresh_sec": 15,
             },
+            "today_ledger": self.get_today_ledger(),
         }
 
     def get_watchlist(
@@ -1209,6 +1307,335 @@ class SmartTradeAIEngine:
                 return {"sent": False, "configured": True, "preview": msg, "message": f"Telegram API returned {res.status_code}"}
         except Exception as e:
             return {"sent": False, "configured": True, "preview": msg, "message": f"Telegram request failed: {e}"}
+
+    # =====================================================================
+    # LIVE EXECUTION & TODAY'S PROFIT LEDGER (ALL ENTERED STOCKS + INDICES)
+    # =====================================================================
+
+    @staticmethod
+    def _extract_ltp(symbol: str, live_quotes: Dict[str, Any]) -> Optional[float]:
+        if symbol == "NIFTY 50":
+            q = live_quotes.get("NSE_INDEX:Nifty 50") or live_quotes.get("NSE_INDEX|Nifty 50")
+        elif symbol == "BANK NIFTY":
+            q = live_quotes.get("NSE_INDEX:Nifty Bank") or live_quotes.get("NSE_INDEX|Nifty Bank")
+        else:
+            q = live_quotes.get(f"NSE_EQ:{symbol}") or live_quotes.get(f"NSE_EQ|{symbol}")
+        if q and "last_price" in q:
+            return float(q["last_price"])
+        return None
+
+    def _close_live_trade(
+        self,
+        trade_id: str,
+        exit_price: float,
+        reason: str,
+        now_ist: datetime,
+    ) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            idx = next((i for i, t in enumerate(self.active_trades) if t["trade_id"] == trade_id), None)
+            if idx is None:
+                return None
+            pos = self.active_trades.pop(idx)
+            side = pos["side"]
+            entry_px = float(pos["entry_price"])
+            exit_px = round(float(exit_price), 2)
+            rem_qty = int(pos["qty"])
+            total_qty = int(pos.get("initial_qty", rem_qty))
+            rem_gross = round((exit_px - entry_px) * rem_qty if side == "BUY" else (entry_px - exit_px) * rem_qty, 2)
+            gross = round(float(pos.get("partial_gross", 0.0)) + rem_gross, 2)
+            charges = self._compute_charges(entry_px, exit_px, total_qty, side)
+            net = round(gross - charges, 2)
+            margin = float(pos.get("margin_required") or max(1.0, (entry_px * total_qty) / 5.0))
+            roi_pct = round((net / max(margin, 1.0)) * 100.0, 2)
+
+            closed = {
+                "trade_id": pos["trade_id"],
+                "symbol": pos["symbol"],
+                "category": pos.get("category", "NSE_STOCK"),
+                "sector": pos.get("sector", ""),
+                "side": side,
+                "action_label": pos.get("action_label", side),
+                "qty": total_qty,
+                "entry_price": entry_px,
+                "exit_price": exit_px,
+                "stop_loss": pos["stop_loss"],
+                "target_1": pos["target_1"],
+                "target_2": pos["target_2"],
+                "trailing_stage": pos.get("trailing_stage", "INITIAL"),
+                "entry_time": pos["entry_time"],
+                "exit_time": now_ist.strftime("%Y-%m-%d %H:%M:%S"),
+                "date": now_ist.strftime("%Y-%m-%d"),
+                "exit_reason": reason,
+                "gross_pnl": gross,
+                "charges": charges,
+                "net_pnl": net,
+                "roi_pct": roi_pct,
+                "ml_prob_pct": pos.get("ml_prob_pct", 0.0),
+                "status": "CLOSED",
+            }
+            self.closed_trades.insert(0, closed)
+            self._save_state()
+            return closed
+
+    def process_live_tick(
+        self,
+        live_quotes: Dict[str, Any],
+        screened_stocks: Optional[List[Dict[str, Any]]] = None,
+        current_time: Optional[datetime] = None,
+    ) -> None:
+        """
+        Updates active SmartTrade AI positions with live Upstox LTP, applies Target 1 (1:1)
+        partial booking + Breakeven trail, 1.5R profit lock, Target 2 (1:2) / SL / 3:15 PM exit,
+        and auto-enters qualified NIFTY 100 setups between 09:30 and 14:45 IST.
+        """
+        if not live_quotes:
+            return
+
+        now_ist = current_time if current_time is not None else datetime.now(IST)
+        if now_ist.weekday() >= 5:
+            return
+
+        today_str = now_ist.strftime("%Y-%m-%d")
+        is_square_off = (now_ist.hour > 15) or (now_ist.hour == 15 and now_ist.minute >= 15)
+        in_entry_window = (
+            ((now_ist.hour == 9 and now_ist.minute >= 30) or (10 <= now_ist.hour < 14) or (now_ist.hour == 14 and now_ist.minute <= 45))
+        )
+
+        to_close: List[Tuple[str, float, str]] = []
+        with self._lock:
+            for pos in self.active_trades:
+                ltp = self._extract_ltp(pos["symbol"], live_quotes)
+                if ltp is None:
+                    if is_square_off:
+                        to_close.append((pos["trade_id"], float(pos.get("current_price", pos["entry_price"])), "INTRADAY_SQUARE_OFF"))
+                    continue
+
+                pos["current_price"] = round(ltp, 2)
+                side = pos["side"]
+                entry_px = float(pos["entry_price"])
+                rem_qty = int(pos["qty"])
+                total_qty = int(pos.get("initial_qty", rem_qty))
+                risk_r = max(0.5, abs(entry_px - float(pos.get("initial_sl", pos["stop_loss"]))))
+
+                if side == "BUY":
+                    # 1.5R Profit Lock (+0.75R)
+                    if ltp >= entry_px + (risk_r * 1.5):
+                        lock_px = round(entry_px + (risk_r * 0.75), 2)
+                        if lock_px > pos["stop_loss"]:
+                            pos["stop_loss"] = lock_px
+                            pos["trailing_stage"] = "PROFIT_LOCK"
+                    # Target 1 (1:1): book 50% partial & move SL to True Breakeven
+                    elif ltp >= pos["target_1"] and pos.get("trailing_stage", "INITIAL") == "INITIAL":
+                        half_qty = rem_qty // 2
+                        if half_qty >= 1:
+                            pos["partial_gross"] = round(float(pos.get("partial_gross", 0.0)) + (ltp - entry_px) * half_qty, 2)
+                            pos["partial_qty"] = int(pos.get("partial_qty", 0)) + half_qty
+                            pos["qty"] = rem_qty - half_qty
+                            rem_qty = pos["qty"]
+                        est_chg = self._compute_charges(entry_px, entry_px, total_qty, side)
+                        be_px = round(entry_px + (est_chg / max(total_qty, 1)) + 0.05, 2)
+                        if be_px > pos["stop_loss"]:
+                            pos["stop_loss"] = be_px
+                            pos["trailing_stage"] = "BREAKEVEN"
+
+                    open_gross = round(float(pos.get("partial_gross", 0.0)) + (ltp - entry_px) * rem_qty, 2)
+                    pos["unrealized_pnl"] = open_gross
+                    est_exit_chg = self._compute_charges(entry_px, ltp, total_qty, side)
+                    pos["net_estimated_pnl"] = round(open_gross - est_exit_chg, 2)
+
+                    if is_square_off:
+                        to_close.append((pos["trade_id"], ltp, "INTRADAY_SQUARE_OFF"))
+                    elif ltp >= pos["target_2"]:
+                        to_close.append((pos["trade_id"], ltp, "TARGET_2_HIT"))
+                    elif ltp <= pos["stop_loss"]:
+                        st = pos.get("trailing_stage", "INITIAL")
+                        rsn = "TRAILING_PROFIT_LOCK" if st == "PROFIT_LOCK" else ("TARGET_1_BE" if st == "BREAKEVEN" else "SL_HIT")
+                        to_close.append((pos["trade_id"], ltp, rsn))
+                else:
+                    if ltp <= entry_px - (risk_r * 1.5):
+                        lock_px = round(entry_px - (risk_r * 0.75), 2)
+                        if lock_px < pos["stop_loss"]:
+                            pos["stop_loss"] = lock_px
+                            pos["trailing_stage"] = "PROFIT_LOCK"
+                    elif ltp <= pos["target_1"] and pos.get("trailing_stage", "INITIAL") == "INITIAL":
+                        half_qty = rem_qty // 2
+                        if half_qty >= 1:
+                            pos["partial_gross"] = round(float(pos.get("partial_gross", 0.0)) + (entry_px - ltp) * half_qty, 2)
+                            pos["partial_qty"] = int(pos.get("partial_qty", 0)) + half_qty
+                            pos["qty"] = rem_qty - half_qty
+                            rem_qty = pos["qty"]
+                        est_chg = self._compute_charges(entry_px, entry_px, total_qty, side)
+                        be_px = round(entry_px - (est_chg / max(total_qty, 1)) - 0.05, 2)
+                        if be_px < pos["stop_loss"]:
+                            pos["stop_loss"] = be_px
+                            pos["trailing_stage"] = "BREAKEVEN"
+
+                    open_gross = round(float(pos.get("partial_gross", 0.0)) + (entry_px - ltp) * rem_qty, 2)
+                    pos["unrealized_pnl"] = open_gross
+                    est_exit_chg = self._compute_charges(entry_px, ltp, total_qty, side)
+                    pos["net_estimated_pnl"] = round(open_gross - est_exit_chg, 2)
+
+                    if is_square_off:
+                        to_close.append((pos["trade_id"], ltp, "INTRADAY_SQUARE_OFF"))
+                    elif ltp <= pos["target_2"]:
+                        to_close.append((pos["trade_id"], ltp, "TARGET_2_HIT"))
+                    elif ltp >= pos["stop_loss"]:
+                        st = pos.get("trailing_stage", "INITIAL")
+                        rsn = "TRAILING_PROFIT_LOCK" if st == "PROFIT_LOCK" else ("TARGET_1_BE" if st == "BREAKEVEN" else "SL_HIT")
+                        to_close.append((pos["trade_id"], ltp, rsn))
+
+            for tid, px, rsn in to_close:
+                self._close_live_trade(tid, px, rsn, now_ist)
+
+            # Auto-entry for qualified NIFTY 100 setups (09:30 - 14:45 IST)
+            if in_entry_window and screened_stocks and len(self.active_trades) < 3:
+                today_closed = [t for t in self.closed_trades if t.get("date") == today_str]
+                today_losses = sum(1 for t in today_closed if t.get("net_pnl", 0.0) < 0)
+                if today_losses < 2:
+                    traded_today = {t["symbol"] for t in self.active_trades} | {t["symbol"] for t in today_closed}
+                    active_sectors = {t.get("sector") for t in self.active_trades if t.get("sector")}
+                    from app.services.stock_screener import stock_screener_service
+                    n100 = {item["symbol"] for item in stock_screener_service.STOCKS_UNIVERSE}
+
+                    candidates = [
+                        s for s in screened_stocks
+                        if s.get("symbol") in n100
+                        and s.get("symbol") not in traded_today
+                        and s.get("signal") in ("BUY", "SELL")
+                        and s.get("entry_status") == "READY_NOW"
+                        and s.get("setup_tier") in ("A+", "A")
+                        and (not s.get("sector") or s.get("sector") not in active_sectors)
+                    ]
+                    if candidates:
+                        pick = candidates[0]
+                        sym = pick["symbol"]
+                        px = float(pick.get("price") or 0.0)
+                        sl = float(pick.get("stop_loss") or (px * 0.99 if pick["signal"] == "BUY" else px * 1.01))
+                        if px > 0:
+                            side = pick["signal"]
+                            risk_per_sh = max(0.25, round(abs(px - sl), 2))
+                            t1 = round(px + risk_per_sh if side == "BUY" else px - risk_per_sh, 2)
+                            t2 = round(px + (risk_per_sh * 2.0) if side == "BUY" else px - (risk_per_sh * 2.0), 2)
+                            qty_risk = max(1, int((self.capital * 0.01) / risk_per_sh))
+                            qty_cap = max(1, int((self.capital * 1.25) / px))
+                            qty = min(qty_risk, qty_cap)
+                            margin_req = round((qty * px) / 5.0, 2)
+
+                            self.active_trades.append({
+                                "trade_id": f"ST-{uuid.uuid4().hex[:8].upper()}",
+                                "symbol": sym,
+                                "category": "NSE_STOCK",
+                                "sector": pick.get("sector", ""),
+                                "side": side,
+                                "action_label": side,
+                                "qty": qty,
+                                "initial_qty": qty,
+                                "partial_qty": 0,
+                                "partial_gross": 0.0,
+                                "entry_price": round(px, 2),
+                                "current_price": round(px, 2),
+                                "initial_sl": round(sl, 2),
+                                "stop_loss": round(sl, 2),
+                                "target_1": t1,
+                                "target_2": t2,
+                                "trailing_stage": "INITIAL",
+                                "margin_required": margin_req,
+                                "unrealized_pnl": 0.0,
+                                "net_estimated_pnl": 0.0,
+                                "ml_prob_pct": float(pick.get("ai_score") or 80.0),
+                                "entry_time": now_ist.strftime("%Y-%m-%d %H:%M:%S"),
+                                "date": today_str,
+                                "status": "ACTIVE",
+                            })
+            self._save_state()
+
+    def manual_close_trade(self, trade_id: str, current_time: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+        now_ist = current_time if current_time is not None else datetime.now(IST)
+        with self._lock:
+            pos = next((t for t in self.active_trades if t["trade_id"] == trade_id), None)
+            if not pos:
+                return None
+            return self._close_live_trade(trade_id, float(pos.get("current_price", pos["entry_price"])), "MANUAL_CLOSE", now_ist)
+
+    def reset_today_ledger(self) -> Dict[str, Any]:
+        with self._lock:
+            self.active_trades = []
+            self.closed_trades = []
+            self._save_state()
+        return self.get_today_ledger()
+
+    def get_today_ledger(self, current_time: Optional[datetime] = None) -> Dict[str, Any]:
+        """Returns Today's SmartTrade AI Profit Summary & all entered/exited stocks list."""
+        now_ist = current_time if current_time is not None else datetime.now(IST)
+        today_str = now_ist.strftime("%Y-%m-%d")
+        with self._lock:
+            today_closed = [t for t in self.closed_trades if t.get("date") == today_str]
+            active_list = [dict(t) for t in self.active_trades]
+
+            realized_gross = round(sum(float(t.get("gross_pnl", 0.0)) for t in today_closed), 2)
+            total_charges = round(sum(float(t.get("charges", 0.0)) for t in today_closed), 2)
+            realized_net = round(sum(float(t.get("net_pnl", 0.0)) for t in today_closed), 2)
+            unrealized_pnl = round(sum(float(t.get("net_estimated_pnl", t.get("unrealized_pnl", 0.0))) for t in active_list), 2)
+            total_today_pnl = round(realized_net + unrealized_pnl, 2)
+
+            wins = sum(1 for t in today_closed if t.get("net_pnl", 0.0) > 0)
+            losses = sum(1 for t in today_closed if t.get("net_pnl", 0.0) < 0)
+            win_rate = round((wins / max(len(today_closed), 1)) * 100.0, 1) if today_closed else 0.0
+
+            all_today_trades: List[Dict[str, Any]] = []
+            for a in active_list:
+                all_today_trades.append({
+                    "trade_id": a["trade_id"],
+                    "symbol": a["symbol"],
+                    "sector": a.get("sector", ""),
+                    "side": a["side"],
+                    "qty": a.get("initial_qty", a["qty"]),
+                    "entry_price": a["entry_price"],
+                    "exit_or_current_price": a["current_price"],
+                    "stop_loss": a["stop_loss"],
+                    "target_1": a["target_1"],
+                    "target_2": a["target_2"],
+                    "status": "ACTIVE",
+                    "exit_reason": f"LIVE ({a.get('trailing_stage', 'INITIAL')})",
+                    "entry_time": a["entry_time"],
+                    "exit_time": "-",
+                    "pnl": a.get("net_estimated_pnl", a.get("unrealized_pnl", 0.0)),
+                })
+            for c in today_closed:
+                all_today_trades.append({
+                    "trade_id": c["trade_id"],
+                    "symbol": c["symbol"],
+                    "sector": c.get("sector", ""),
+                    "side": c["side"],
+                    "qty": c["qty"],
+                    "entry_price": c["entry_price"],
+                    "exit_or_current_price": c["exit_price"],
+                    "stop_loss": c["stop_loss"],
+                    "target_1": c["target_1"],
+                    "target_2": c["target_2"],
+                    "status": "CLOSED",
+                    "exit_reason": c["exit_reason"],
+                    "entry_time": c["entry_time"],
+                    "exit_time": c["exit_time"],
+                    "pnl": c["net_pnl"],
+                })
+
+            return {
+                "today_date": today_str,
+                "today_realized_gross": realized_gross,
+                "today_charges": total_charges,
+                "today_realized_net": realized_net,
+                "today_unrealized_pnl": unrealized_pnl,
+                "today_total_pnl": total_today_pnl,
+                "active_count": len(active_list),
+                "closed_count": len(today_closed),
+                "wins": wins,
+                "losses": losses,
+                "win_rate_pct": win_rate,
+                "active_trades": active_list,
+                "closed_trades": today_closed,
+                "all_today_trades": all_today_trades,
+            }
 
 
 smarttrade_ai_engine = SmartTradeAIEngine()

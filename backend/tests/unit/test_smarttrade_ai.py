@@ -144,3 +144,49 @@ def test_smarttrade_ai_morning_few_bars_no_nan():
     ])
     feat = smarttrade_ai_engine.compute_features(df_morning)
     assert not feat[["rsi_14", "atr_14", "support", "resistance", "vwap", "sr_position"]].isna().any().any()
+
+
+def test_smarttrade_ai_live_entry_exit_and_today_profit_ledger():
+    """
+    Validates SmartTradeAIEngine live execution & today's profit ledger:
+    - Auto-enters a qualified NIFTY 100 stock after 09:30 AM.
+    - Tracks live unrealized profit, books 50% partial at Target 1 (1:1) & trails to BE,
+      and closes at Target 2 (1:2) with positive today's profit in all_today_trades.
+    """
+    from app.services.smarttrade_ai_engine import SmartTradeAIEngine
+    engine = SmartTradeAIEngine(persist=False, capital=100000.0)
+    t_entry = datetime(2026, 12, 8, 10, 0, tzinfo=IST)
+
+    screened = [
+        {
+            "symbol": "HDFCBANK",
+            "sector": "Private Banking",
+            "signal": "BUY",
+            "price": 1700.0,
+            "stop_loss": 1685.0,  # 15 pts risk -> T1=1715, T2=1730
+            "entry_status": "READY_NOW",
+            "setup_tier": "A+",
+            "ai_score": 88,
+        }
+    ]
+    engine.process_live_tick({"NSE_EQ:HDFCBANK": {"last_price": 1700.0}}, screened_stocks=screened, current_time=t_entry)
+    ledger1 = engine.get_today_ledger(current_time=t_entry)
+    assert ledger1["active_count"] == 1
+    assert ledger1["all_today_trades"][0]["symbol"] == "HDFCBANK"
+
+    # Price hits Target 1 (1715) -> partial book & Breakeven trail
+    t_t1 = t_entry + timedelta(minutes=10)
+    engine.process_live_tick({"NSE_EQ:HDFCBANK": {"last_price": 1716.0}}, current_time=t_t1)
+    ledger2 = engine.get_today_ledger(current_time=t_t1)
+    assert ledger2["active_count"] == 1
+    assert ledger2["today_unrealized_pnl"] > 0
+
+    # Price hits Target 2 (1730) -> closes trade in profit
+    t_t2 = t_entry + timedelta(minutes=20)
+    engine.process_live_tick({"NSE_EQ:HDFCBANK": {"last_price": 1731.0}}, current_time=t_t2)
+    ledger3 = engine.get_today_ledger(current_time=t_t2)
+    assert ledger3["active_count"] == 0
+    assert ledger3["closed_count"] == 1
+    assert ledger3["wins"] == 1
+    assert ledger3["today_total_pnl"] > 0
+    assert ledger3["all_today_trades"][0]["exit_reason"] == "TARGET_2_HIT"
