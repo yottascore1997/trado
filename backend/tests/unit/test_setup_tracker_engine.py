@@ -234,8 +234,8 @@ def test_stagnation_exit_early_cut(tracker):
     )
     assert len(tracker.active_setups) == 1
 
-    # 40 minutes later, stock is stagnant and underwater at 995 (-0.5%)
-    t2 = datetime(2026, 11, 3, 10, 42, tzinfo=IST)
+    # 65 minutes later, stock is stagnant and underwater at 995 (-0.5% price = -1.0% ROI)
+    t2 = datetime(2026, 11, 3, 11, 5, tzinfo=IST)
     tracker.process_market_tick(
         {"NSE_EQ:AXISBANK": {"last_price": 995.0, "average_price": 998.0}},
         current_time=t2,

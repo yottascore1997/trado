@@ -182,6 +182,7 @@ export const PaperTradingDashboard: React.FC = () => {
     total_realized_pnl: 0.0,
     net_equity: 10000.0,
     auto_trading_enabled: true,
+    sniper_mode: true,
     open_positions_count: 0,
     open_positions: [],
     recent_closed_trades: [],
@@ -192,6 +193,7 @@ export const PaperTradingDashboard: React.FC = () => {
   const [activeTabTracker, setActiveTabTracker] = useState<"ACTIVE" | "CLOSED">("ACTIVE");
   const [isLoading, setIsLoading] = useState(false);
   const [isTogglingAuto, setIsTogglingAuto] = useState(false);
+  const [isTogglingSniper, setIsTogglingSniper] = useState(false);
   const [expandedDay, setExpandedDay] = useState<string | null>(null);
   const [lastSynced, setLastSynced] = useState<string>("");
   const [selectedTradeForChart, setSelectedTradeForChart] = useState<any | null>(null);
@@ -467,6 +469,29 @@ export const PaperTradingDashboard: React.FC = () => {
     }
   };
 
+  const handleToggleSniper = async () => {
+    try {
+      setIsTogglingSniper(true);
+      const res = await fetch(apiUrl("/api/v1/market/paper/toggle-sniper"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setSummary((prev: any) => ({
+          ...prev,
+          sniper_mode: data.sniper_mode,
+        }));
+        fetchData();
+      }
+    } catch (e) {
+      console.warn("Failed to toggle sniper mode:", e);
+    } finally {
+      setIsTogglingSniper(false);
+    }
+  };
+
   const handleSquareOff = async (positionId: string) => {
     try {
       const res = await fetch(apiUrl("/api/v1/market/paper/close-position"), {
@@ -505,6 +530,7 @@ export const PaperTradingDashboard: React.FC = () => {
   };
 
   const isAutoArmed = summary.auto_trading_enabled;
+  const isSniperMode = summary.sniper_mode !== false;
   const positions: OpenPosition[] = summary.open_positions || [];
 
   return (
@@ -532,7 +558,25 @@ export const PaperTradingDashboard: React.FC = () => {
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Sniper Hybrid Mode Toggle */}
+          <button
+            onClick={handleToggleSniper}
+            disabled={isTogglingSniper}
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm ${
+              isSniperMode
+                ? "bg-amber-600/90 hover:bg-amber-500 text-white border border-amber-400/40"
+                : "bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700"
+            }`}
+            title={
+              isSniperMode
+                ? "Sniper Hybrid ON: 9:30-11:15 & 1:30-2:30 IST • +0.55% 70% T1 • Max 2/day"
+                : "Standard Mode: Full 9:30-14:45 window • 1:1 / 1:2 Balanced R:R"
+            }
+          >
+            <span>{isSniperMode ? "🎯 SNIPER HYBRID: ON" : "⚖️ STANDARD MODE"}</span>
+          </button>
+
           {/* Auto-Trading Arm/Pause Button */}
           <button
             onClick={handleToggleAuto}
@@ -593,8 +637,17 @@ export const PaperTradingDashboard: React.FC = () => {
             />
             <span className="text-slate-400">Execution Window:</span>
             <span className={summary.entry_window_active ? "text-emerald-400 font-bold" : "text-amber-400 font-bold"}>
-              {summary.entry_window_active ? "ACTIVE (09:30 AM - 02:45 PM IST)" : summary.entry_window_status}
+              {summary.entry_window_active
+                ? isSniperMode
+                  ? summary.entry_window_status
+                  : "ACTIVE (09:30 AM - 02:45 PM IST)"
+                : summary.entry_window_status}
             </span>
+            {isSniperMode && (
+              <span className="px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-800/60 text-[10px]">
+                T1 +0.55% (70% Book) • Fast BE +0.30% • Max 2/Day
+              </span>
+            )}
           </div>
           <span className="text-slate-500 text-[11px]">
             {summary.market_session_open ? "🟢 NSE Market Open" : "⚪ NSE Regular Market Closed"}

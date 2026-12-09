@@ -23,13 +23,14 @@ class PaperTradingEngine:
     - Persistent Day-Wise P&L Ledger & Analytics across refreshes, reloads, and browser sessions
     """
 
-    def __init__(self, initial_budget: float = 10000.0, persist: bool = True):
+    def __init__(self, initial_budget: float = 10000.0, persist: bool = True, sniper_mode: bool = True):
         self._lock = threading.RLock()
         self.persist = persist
         self.wallet_budget = initial_budget
         self.available_balance = initial_budget
         self.margin_locked = 0.0
         self.auto_trading_enabled = True
+        self.sniper_mode = sniper_mode
         self.last_feed_time: Optional[datetime] = None
 
         self.open_positions: List[Dict[str, Any]] = []
@@ -50,6 +51,7 @@ class PaperTradingEngine:
                         self.wallet_budget = float(saved.get("wallet_budget", self.wallet_budget))
                         self.available_balance = float(saved.get("available_balance", self.wallet_budget))
                         self.auto_trading_enabled = bool(saved.get("auto_trading_enabled", True))
+                        self.sniper_mode = bool(saved.get("sniper_mode", True))
                         self.open_positions = saved.get("open_positions", [])
                         self.closed_trades = saved.get("closed_trades", [])
                         logger.info(f"Loaded persistent paper trading state: {len(self.open_positions)} open, {len(self.closed_trades)} closed trades.")
@@ -68,6 +70,7 @@ class PaperTradingEngine:
                 "available_balance": self.available_balance,
                 "margin_locked": self.margin_locked,
                 "auto_trading_enabled": self.auto_trading_enabled,
+                "sniper_mode": self.sniper_mode,
                 "open_positions": self.open_positions,
                 "closed_trades": self.closed_trades,
                 "last_updated": datetime.now(timezone.utc).isoformat(),
@@ -90,6 +93,16 @@ class PaperTradingEngine:
         logger.info(f"PaperTradingEngine auto-trading status: {self.auto_trading_enabled}")
         self._save_persisted_state()
         return self.auto_trading_enabled
+
+    def toggle_sniper_mode(self, enabled: Optional[bool] = None) -> bool:
+        """Enables or disables Sniper Hybrid Mode (9:30-11:15 & 1:30-2:30, +0.55% 70% T1, max 2/day)."""
+        if enabled is None:
+            self.sniper_mode = not self.sniper_mode
+        else:
+            self.sniper_mode = bool(enabled)
+        logger.info(f"PaperTradingEngine sniper_mode status: {self.sniper_mode}")
+        self._save_persisted_state()
+        return self.sniper_mode
 
 
     def recalculate_margins(self):
@@ -223,6 +236,126 @@ class PaperTradingEngine:
 
         return True, "Entry Window Active"
 
+    @staticmethod
+    def is_sniper_window_active(now_ist: Optional[datetime] = None) -> Tuple[bool, str]:
+        """
+        Sniper Hybrid entry hours avoiding midday (11:15-13:30) sideways chop:
+        - Morning Sniper: 09:30 AM - 11:15 AM IST
+        - Afternoon Sniper: 01:30 PM - 02:30 PM IST
+        """
+        dt = now_ist if now_ist is not None else datetime.now(IST)
+        allowed, base_msg = PaperTradingEngine.is_entry_window_active(dt)
+        if not allowed:
+            return False, base_msg
+        mins = dt.hour * 60 + dt.minute
+        in_morning = (9 * 60 + 30) <= mins <= (11 * 60 + 15)
+        in_afternoon = (13 * 60 + 30) <= mins <= (14 * 60 + 30)
+        if in_morning:
+            return True, "Morning Sniper Active (09:30 - 11:15 IST)"
+        if in_afternoon:
+            return True, "Afternoon Sniper Active (13:30 - 14:30 IST)"
+        return False, "Sniper Window Paused (Avoiding 11:15-13:30 Midday Chop & Post-14:30 Cutoff)"
+
+    @staticmethod
+    def _book_partial_profit(
+        pos: Dict[str, Any],
+        sym: str,
+        side: str,
+        current_price: float,
+        entry: float,
+        target: float,
+        book_fraction: float = 0.50,
+    ) -> int:
+        """Books partial quantity at T1/50% target (only once per trade) and keeps runner shares open."""
+        qty = int(pos["quantity"])
+        not_at_target = (current_price < target) if side == "BUY" else (current_price > target)
+        if pos.get("partial_booked") or not not_at_target or qty < 2:
+            return qty
+
+        if abs(book_fraction - 0.50) < 1e-6:
+            book_qty = qty // 2
+        else:
+            book_qty = max(1, min(qty - 1, int(round(qty * book_fraction))))
+
+        per_share = (current_price - entry) if side == "BUY" else (entry - current_price)
+        pos["partial_gross"] = round(per_share * book_qty, 2)
+        pos["partial_qty"] = book_qty
+        pos["initial_qty"] = qty
+        pos["quantity"] = qty - book_qty
+        pos["partial_booked"] = True
+        pct_label = int(round((book_qty / max(qty, 1)) * 100))
+        logger.info(f"💰 [PARTIAL BOOK {pct_label}%] {sym}: Booked {book_qty} sh @ ₹{current_price} (+₹{pos['partial_gross']})")
+        return int(pos["quantity"])
+
+    @staticmethod
+    def _update_trailing_and_partial(
+        pos: Dict[str, Any],
+        sym: str,
+        side: str,
+        current_price: float,
+        entry: float,
+        target: float,
+        be_sl: float,
+        friction: float,
+    ) -> None:
+        """Shared BUY/SELL dynamic trailing SL & Sniper Hybrid T1 (+0.55% / 70% book) engine."""
+        target_dist = (target - entry) if side == "BUY" else (entry - target)
+        if target_dist <= 0:
+            return
+
+        is_buy = side == "BUY"
+        gain_ratio = ((current_price - entry) if is_buy else (entry - current_price)) / target_dist
+        move_pct = ((current_price - entry) if is_buy else (entry - current_price)) / max(entry, 0.01)
+        is_sniper = pos.get("strategy_mode") == "SNIPER_HYBRID"
+        book_frac = float(pos.get("partial_book_fraction", 0.70 if is_sniper else 0.50))
+
+        def _better_sl(candidate: float) -> bool:
+            return (candidate > pos["stop_loss"]) if is_buy else (candidate < pos["stop_loss"])
+
+        # Sniper Hybrid Quick Scalp T1 (+0.55%) & Fast Breakeven (+0.30%)
+        if is_sniper and move_pct >= 0.0055:
+            PaperTradingEngine._book_partial_profit(pos, sym, side, current_price, entry, target, book_fraction=book_frac)
+            sniper_floor = round(entry * (1.0020 if is_buy else 0.9980), 2)
+            lock_px = max(be_sl, sniper_floor) if is_buy else min(be_sl, sniper_floor)
+            if _better_sl(lock_px):
+                pos["stop_loss"] = lock_px
+                pos["trailing_stage"] = "PROFIT_LOCK"
+                logger.info(f"🎯 [SNIPER T1 +0.55% LOCK] {sym}: SL trailed to ₹{lock_px}")
+        elif is_sniper and move_pct >= 0.0030 and gain_ratio < 0.35:
+            if _better_sl(be_sl):
+                pos["stop_loss"] = be_sl
+                pos["trailing_stage"] = "BREAKEVEN"
+                logger.info(f"🛡️ [SNIPER FAST BE +0.30%] {sym}: SL trailed to ₹{be_sl} (charges ₹{friction}/sh covered)")
+
+        # Standard 4-Stage Institutional Trailing (also tightens remaining Sniper runner to 1:2!)
+        if gain_ratio >= 0.90:
+            lock_px = (max(be_sl, round(entry + (target_dist * 0.70), 2)) if is_buy
+                       else min(be_sl, round(entry - (target_dist * 0.70), 2)))
+            if _better_sl(lock_px):
+                pos["stop_loss"] = lock_px
+                pos["trailing_stage"] = "PROFIT_LOCK"
+                logger.info(f"🔒 [PROFIT LOCK 70%] {sym}: Trailing SL locked at ₹{lock_px} (near target)")
+        elif gain_ratio >= 0.75:
+            lock_px = (max(be_sl, round(entry + (target_dist * 0.50), 2)) if is_buy
+                       else min(be_sl, round(entry - (target_dist * 0.50), 2)))
+            if _better_sl(lock_px):
+                pos["stop_loss"] = lock_px
+                pos["trailing_stage"] = "PROFIT_LOCK"
+                logger.info(f"🔒 [PROFIT LOCK 50%] {sym}: Trailing SL locked at ₹{lock_px}")
+        elif gain_ratio >= 0.50:
+            PaperTradingEngine._book_partial_profit(pos, sym, side, current_price, entry, target, book_fraction=book_frac)
+            lock_px = (max(be_sl, round(entry + (target_dist * 0.25), 2)) if is_buy
+                       else min(be_sl, round(entry - (target_dist * 0.25), 2)))
+            if _better_sl(lock_px):
+                pos["stop_loss"] = lock_px
+                pos["trailing_stage"] = "PROFIT_LOCK"
+                logger.info(f"🔒 [PROFIT LOCK 25%] {sym}: Trailing SL locked at ₹{lock_px} (50% target move reached)")
+        elif gain_ratio >= 0.35:
+            if _better_sl(be_sl):
+                pos["stop_loss"] = be_sl
+                pos["trailing_stage"] = "BREAKEVEN"
+                logger.info(f"🛡️ [TRUE BREAKEVEN] {sym}: SL trailed to ₹{be_sl} (Covering round-trip charges ₹{friction}/sh)")
+
     def process_market_tick(
         self,
         live_quotes: Dict[str, Any],
@@ -295,39 +428,11 @@ class PaperTradingEngine:
 
                         target_dist = target - entry
                         if target_dist > 0:
-                            gain_ratio = (current_price - entry) / target_dist
                             is_opt = "CE" in sym or "PE" in sym
                             est_charges = self._estimate_round_trip_charges(entry, entry, qty, side, is_opt=is_opt)
                             friction = max(0.05, round((est_charges / max(qty, 1)) + 0.05, 2))
                             be_sl = round(entry + friction, 2)
-
-                            # Stage 4: Super Profit Lock (90%+ near target) -> Lock 70% of target move
-                            if gain_ratio >= 0.90:
-                                lock_px = max(be_sl, round(entry + (target_dist * 0.70), 2))
-                                if lock_px > pos["stop_loss"]:
-                                    pos["stop_loss"] = lock_px
-                                    pos["trailing_stage"] = "PROFIT_LOCK"
-                                    logger.info(f"🔒 [PROFIT LOCK 70%] {sym}: Trailing SL raised to ₹{lock_px} (near target)")
-                            # Stage 3: Profit Lock (75%+ of target distance) -> Lock 50% of target move
-                            elif gain_ratio >= 0.75:
-                                lock_px = max(be_sl, round(entry + (target_dist * 0.50), 2))
-                                if lock_px > pos["stop_loss"]:
-                                    pos["stop_loss"] = lock_px
-                                    pos["trailing_stage"] = "PROFIT_LOCK"
-                                    logger.info(f"🔒 [PROFIT LOCK 50%] {sym}: Trailing SL raised to ₹{lock_px}")
-                            # Stage 2: Profit Lock (50%+ of target distance) -> Lock 25% of target move
-                            elif gain_ratio >= 0.50:
-                                lock_px = max(be_sl, round(entry + (target_dist * 0.25), 2))
-                                if lock_px > pos["stop_loss"]:
-                                    pos["stop_loss"] = lock_px
-                                    pos["trailing_stage"] = "PROFIT_LOCK"
-                                    logger.info(f"🔒 [PROFIT LOCK 25%] {sym}: Trailing SL raised to ₹{lock_px} (50% target move reached)")
-                            # Stage 1: True Breakeven Protection (35%+ of target distance) -> Shift SL to Entry + Exact Round-Trip Charges
-                            elif gain_ratio >= 0.35:
-                                if pos["stop_loss"] < be_sl:
-                                    pos["stop_loss"] = be_sl
-                                    pos["trailing_stage"] = "BREAKEVEN"
-                                    logger.info(f"🛡️ [TRUE BREAKEVEN] {sym}: SL trailed to ₹{be_sl} (Covering round-trip charges ₹{friction}/sh)")
+                            self._update_trailing_and_partial(pos, sym, side, current_price, entry, target, be_sl, friction)
 
                         # Check Exit Conditions
                         is_cnc = pos.get("product_type", "MIS") == "CNC" or pos.get("trade_type") == "SWING"
@@ -340,17 +445,17 @@ class PaperTradingEngine:
                             reason = "TRAILING_SL_HIT" if stage == "PROFIT_LOCK" else ("BREAKEVEN_EXIT" if stage == "BREAKEVEN" else "STOP_LOSS_HIT")
                             positions_to_close.append((pos["position_id"], reason, current_price))
                         elif not is_cnc and pos.get("entry_time"):
-                            # ⏱️ Stagnation Time-Stop: If position has been open > 45 mins and is underwater (-0.35% or worse),
-                            # cut it early to avoid bleeding until 3:15 PM EOD square-off
+                            # ⏱️ Stagnation Time-Stop: Only cut after >= 75 mins if genuinely failing (>= 0.55% underwater)
+                            # Prevents prematurely killing normal -0.35% midday consolidations before 1% SL or bounce
                             try:
                                 edt = datetime.fromisoformat(pos["entry_time"])
                                 if edt.tzinfo is None:
                                     edt = edt.replace(tzinfo=timezone.utc)
                                 now_utc = now_ist.astimezone(timezone.utc)
                                 holding_mins = (now_utc - edt).total_seconds() / 60.0
-                                if holding_mins >= 45.0 and pos.get("unrealized_pnl", 0.0) < 0:
+                                if holding_mins >= 75.0 and pos.get("unrealized_pnl", 0.0) < 0:
                                     loss_pct = abs(pos.get("pnl_pct", 0.0))
-                                    if loss_pct >= 0.35:
+                                    if loss_pct >= 0.55:
                                         logger.info(
                                             f"⏱️ [STAGNATION EXIT] {sym}: Position underwater (-{loss_pct:.2f}%) after {holding_mins:.0f}m. "
                                             f"Momentum failed to materialize. Executing early time-stop exit."
@@ -375,39 +480,11 @@ class PaperTradingEngine:
 
                         target_dist = entry - target
                         if target_dist > 0:
-                            gain_ratio = (entry - current_price) / target_dist
                             is_opt = "CE" in sym or "PE" in sym
                             est_charges = self._estimate_round_trip_charges(entry, entry, qty, side, is_opt=is_opt)
                             friction = max(0.05, round((est_charges / max(qty, 1)) + 0.05, 2))
                             be_sl = round(entry - friction, 2)
-
-                            # Stage 4: Super Profit Lock (90%+ near target) -> Lock 70% of target move
-                            if gain_ratio >= 0.90:
-                                lock_px = min(be_sl, round(entry - (target_dist * 0.70), 2))
-                                if lock_px < pos["stop_loss"]:
-                                    pos["stop_loss"] = lock_px
-                                    pos["trailing_stage"] = "PROFIT_LOCK"
-                                    logger.info(f"🔒 [PROFIT LOCK 70%] {sym}: Trailing SL lowered to ₹{lock_px} (near target)")
-                            # Stage 3: Profit Lock (75%+ of target distance) -> Lock 50% of target move
-                            elif gain_ratio >= 0.75:
-                                lock_px = min(be_sl, round(entry - (target_dist * 0.50), 2))
-                                if lock_px < pos["stop_loss"]:
-                                    pos["stop_loss"] = lock_px
-                                    pos["trailing_stage"] = "PROFIT_LOCK"
-                                    logger.info(f"🔒 [PROFIT LOCK 50%] {sym}: Trailing SL lowered to ₹{lock_px}")
-                            # Stage 2: Profit Lock (50%+ of target distance) -> Lock 25% of target move
-                            elif gain_ratio >= 0.50:
-                                lock_px = min(be_sl, round(entry - (target_dist * 0.25), 2))
-                                if lock_px < pos["stop_loss"]:
-                                    pos["stop_loss"] = lock_px
-                                    pos["trailing_stage"] = "PROFIT_LOCK"
-                                    logger.info(f"🔒 [PROFIT LOCK 25%] {sym}: Trailing SL lowered to ₹{lock_px} (50% target move reached)")
-                            # Stage 1: True Breakeven Protection (35%+ of target distance) -> Shift SL to Entry - Exact Round-Trip Charges
-                            elif gain_ratio >= 0.35:
-                                if pos["stop_loss"] > be_sl:
-                                    pos["stop_loss"] = be_sl
-                                    pos["trailing_stage"] = "BREAKEVEN"
-                                    logger.info(f"🛡️ [TRUE BREAKEVEN] {sym}: SL trailed to ₹{be_sl} (Covering round-trip charges ₹{friction}/sh)")
+                            self._update_trailing_and_partial(pos, sym, side, current_price, entry, target, be_sl, friction)
 
                         # Check Exit Conditions
                         is_cnc = pos.get("product_type", "MIS") == "CNC" or pos.get("trade_type") == "SWING"
@@ -420,17 +497,16 @@ class PaperTradingEngine:
                             reason = "TRAILING_SL_HIT" if stage == "PROFIT_LOCK" else ("BREAKEVEN_EXIT" if stage == "BREAKEVEN" else "STOP_LOSS_HIT")
                             positions_to_close.append((pos["position_id"], reason, current_price))
                         elif not is_cnc and pos.get("entry_time"):
-                            # ⏱️ Stagnation Time-Stop: If position has been open > 45 mins and is underwater (-0.35% or worse),
-                            # cut it early to avoid bleeding until 3:15 PM EOD square-off
+                            # ⏱️ Stagnation Time-Stop: Only cut after >= 75 mins if genuinely failing (>= 0.55% underwater)
                             try:
                                 edt = datetime.fromisoformat(pos["entry_time"])
                                 if edt.tzinfo is None:
                                     edt = edt.replace(tzinfo=timezone.utc)
                                 now_utc = now_ist.astimezone(timezone.utc)
                                 holding_mins = (now_utc - edt).total_seconds() / 60.0
-                                if holding_mins >= 45.0 and pos.get("unrealized_pnl", 0.0) < 0:
+                                if holding_mins >= 75.0 and pos.get("unrealized_pnl", 0.0) < 0:
                                     loss_pct = abs(pos.get("pnl_pct", 0.0))
-                                    if loss_pct >= 0.35:
+                                    if loss_pct >= 0.55:
                                         logger.info(
                                             f"⏱️ [STAGNATION EXIT] {sym}: Short position underwater (-{loss_pct:.2f}%) after {holding_mins:.0f}m. "
                                             f"Momentum failed to materialize. Executing early time-stop exit."
@@ -454,7 +530,7 @@ class PaperTradingEngine:
         closed_ids = set()
         for pos_id, reason, exit_px in positions_to_close:
             if pos_id not in closed_ids:
-                self.close_position(pos_id, reason=reason, exit_price=exit_px)
+                self.close_position(pos_id, reason=reason, exit_price=exit_px, current_time=now_ist)
                 closed_ids.add(pos_id)
 
         # Automated Entry Evaluation
@@ -541,7 +617,9 @@ class PaperTradingEngine:
 
         # 1. Market Session & Entry Window Guard
         if not bypass_session_guard:
-            allowed, session_reason = self.is_entry_window_active(now_ist)
+            allowed, session_reason = (
+                self.is_sniper_window_active(now_ist) if self.sniper_mode else self.is_entry_window_active(now_ist)
+            )
             if not allowed:
                 logger.info(f"⏸️ [AUTO-ENTRY BLOCKED] {session_reason}")
                 return
@@ -564,12 +642,20 @@ class PaperTradingEngine:
             )
             return
 
-        # 3. Account-Level Daily Max Trades Limit (Prevents overtrading & heavy turnover taxes)
-        max_daily_trades = int(active_plan.get("max_daily_trades", 6))
+        # 3. Account-Level Daily Max Trades Limit + Sniper Green-Day Lock
+        base_max_daily = int(active_plan.get("max_daily_trades", 6))
+        max_daily_trades = min(base_max_daily, 2) if self.sniper_mode else base_max_daily
         if len(today_trades) >= max_daily_trades:
             logger.info(
                 f"⏸️ [DAILY TRADE LIMIT REACHED] {len(today_trades)} trades completed today "
                 f"(max allowed: {max_daily_trades}). Halting fresh auto-entries to protect profits and avoid statutory tax churn."
+            )
+            return
+
+        if self.sniper_mode and any(t.get("net_pnl", 0.0) > 0 for t in today_trades) and today_realized > 0:
+            logger.info(
+                f"🎯 [SNIPER GREEN-DAY LOCK] Today's net profit +₹{today_realized} locked with winning trade. "
+                f"Halting additional entries to protect win rate."
             )
             return
 
@@ -694,6 +780,18 @@ class PaperTradingEngine:
                 logger.info(f"🚫 [AUTO-ENTRY BLOCKED] {sym}: Insufficient volume (RVOL {setup_rvol}x < 1.35x).")
                 continue
 
+            # Sniper Hybrid High-Probability Quality Gates (only filter explicit screener metrics when provided)
+            if self.sniper_mode:
+                if "ai_score" in setup and float(setup["ai_score"]) < 85.0:
+                    logger.info(f"🎯 [SNIPER FILTER] {sym}: AI score {setup['ai_score']} < 85 minimum.")
+                    continue
+                if "rvol" in setup and float(setup["rvol"]) < 1.65:
+                    logger.info(f"🎯 [SNIPER FILTER] {sym}: RVOL {setup['rvol']}x < 1.65x minimum.")
+                    continue
+                if "stock_range_pct" in setup and float(setup["stock_range_pct"]) < 1.00:
+                    logger.info(f"🎯 [SNIPER FILTER] {sym}: Intraday range {setup['stock_range_pct']}% < 1.00% minimum.")
+                    continue
+
             # Strict Index Alignment Guard: Block counter-trend setups opposing NIFTY trend
             align_status = setup.get("alignment_status", "ALIGNED")
             if align_status in ("COUNTER_TREND", "DIVERGENT", "CHOP_CAUTION", "BLOCKED_BEARISH_NIFTY", "BLOCKED_BULLISH_NIFTY"):
@@ -788,6 +886,7 @@ class PaperTradingEngine:
             margin_req = round((final_qty * price) / eff_lev, 2)
 
             if margin_req <= self.available_balance and final_qty > 0:
+                use_sniper_profile = self.sniper_mode and prod_type != "CNC"
                 self.open_position(
                     symbol=sym,
                     side=signal,
@@ -812,6 +911,8 @@ class PaperTradingEngine:
                     change_pct=float(setup.get("change_pct") or 0.0),
                     sector=setup.get("sector", "NSE Equity"),
                     entry_time=now_ist.astimezone(timezone.utc),
+                    strategy_mode="SNIPER_HYBRID" if use_sniper_profile else "STANDARD",
+                    partial_book_fraction=0.70 if use_sniper_profile else 0.50,
                 )
                 # Max 1 fresh position per tick to guarantee staggered execution & prevent simultaneous sector/side sweeps
                 break
@@ -841,6 +942,8 @@ class PaperTradingEngine:
         change_pct: Optional[float] = None,
         sector: Optional[str] = None,
         entry_time: Optional[datetime] = None,
+        strategy_mode: str = "STANDARD",
+        partial_book_fraction: float = 0.50,
     ) -> Dict[str, Any]:
         """Creates and tracks a new open paper position."""
         pos_id = f"POS-{uuid.uuid4().hex[:8].upper()}"
@@ -896,6 +999,8 @@ class PaperTradingEngine:
             "setup_type": setup_type,
             "setup_tier": setup_tier,
             "product_type": product_type,
+            "strategy_mode": strategy_mode,
+            "partial_book_fraction": partial_book_fraction,
             "source": source,
             "entry_time": now_iso,
             "last_updated": now_iso,
@@ -908,7 +1013,13 @@ class PaperTradingEngine:
             logger.info(f"Opened Paper Position: {pos_id} {side} {quantity}x {symbol} @ ₹{entry_price} (Margin: ₹{margin_required})")
             return position
 
-    def close_position(self, position_id: str, reason: str = "MANUAL_CLOSE", exit_price: Optional[float] = None) -> Optional[Dict[str, Any]]:
+    def close_position(
+        self,
+        position_id: str,
+        reason: str = "MANUAL_CLOSE",
+        exit_price: Optional[float] = None,
+        current_time: Optional[datetime] = None,
+    ) -> Optional[Dict[str, Any]]:
         """Closes an open position and moves it to closed_trades."""
         with self._lock:
             pos_index = next((i for i, p in enumerate(self.open_positions) if p["position_id"] == position_id), None)
@@ -916,28 +1027,31 @@ class PaperTradingEngine:
                 return None
 
             pos = self.open_positions.pop(pos_index)
-            now = datetime.now(IST)
+            now = current_time if current_time is not None else datetime.now(IST)
             exit_px = exit_price if exit_price is not None else pos.get("current_price", pos["entry_price"])
 
-            qty = pos["quantity"]
+            rem_qty = pos["quantity"]
+            total_qty = int(pos.get("initial_qty", rem_qty))
             entry = pos["entry_price"]
             side = pos["side"]
 
             if side == "BUY":
-                gross = round((exit_px - entry) * qty, 2)
+                rem_gross = round((exit_px - entry) * rem_qty, 2)
             else:
-                gross = round((entry - exit_px) * qty, 2)
+                rem_gross = round((entry - exit_px) * rem_qty, 2)
+
+            gross = round(float(pos.get("partial_gross", 0.0)) + rem_gross, 2)
 
             # Realistic Indian Brokerage & Statutory Taxes (Equity Intraday & Options):
             is_opt = "CE" in pos["symbol"] or "PE" in pos["symbol"]
-            charges = self._estimate_round_trip_charges(entry, exit_px, qty, side, is_opt=is_opt)
+            charges = self._estimate_round_trip_charges(entry, exit_px, total_qty, side, is_opt=is_opt)
             net = round(gross - charges, 2)
 
         closed_trade = {
             "trade_id": pos["position_id"],
             "symbol": pos["symbol"],
             "side": side,
-            "quantity": qty,
+            "quantity": total_qty,
             "entry_price": entry,
             "exit_price": round(exit_px, 2),
             "entry_time": pos["entry_time"],
@@ -1101,8 +1215,11 @@ class PaperTradingEngine:
         max_daily_loss_rs = round(self.wallet_budget * (max_daily_loss_pct / 100.0), 2)
         circuit_breaker_triggered = bool(today_realized <= -max_daily_loss_rs)
 
-        entry_window_active, entry_window_msg = self.is_entry_window_active(now)
+        entry_window_active, entry_window_msg = (
+            self.is_sniper_window_active(now) if self.sniper_mode else self.is_entry_window_active(now)
+        )
         market_session_open = self.is_market_session_open(now)
+        base_max_daily = int(active_plan.get("max_daily_trades", 6))
 
         return {
             "wallet_budget": self.wallet_budget,
@@ -1114,6 +1231,8 @@ class PaperTradingEngine:
             "total_realized_pnl": total_realized,
             "net_equity": round(self.wallet_budget + total_realized + unrealized_mtm, 2),
             "auto_trading_enabled": self.auto_trading_enabled,
+            "sniper_mode": self.sniper_mode,
+            "effective_max_daily_trades": min(base_max_daily, 2) if self.sniper_mode else base_max_daily,
             "circuit_breaker_triggered": circuit_breaker_triggered,
             "max_daily_loss_pct": max_daily_loss_pct,
             "max_daily_loss_rs": max_daily_loss_rs,

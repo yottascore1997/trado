@@ -68,20 +68,21 @@ class BacktestEngine:
 
         # Determine instrument volatility profile
         sym_upper = symbol.upper()
+        is_sniper = strategy.upper() == "SNIPER_HYBRID"
         if "RELIANCE" in sym_upper or instrument.instrument_type == "EQUITY":
-            sl_pct = 0.0015  # 0.15% for individual stock volatility
-            rr_target = 0.90
-            be_trigger = 0.70
+            sl_pct = 0.0075 if is_sniper else 0.0015  # 0.75% structural SL in Sniper vs 0.15% standard
+            rr_target = 0.75 if is_sniper else 0.90
+            be_trigger = 0.40 if is_sniper else 0.70
             slip = 0.05  # Standard 5-paise tick slippage for equities
         elif "BANK" in sym_upper:
             sl_pct = 0.0060  # 0.60% for Bank Nifty higher intraday volatility
-            rr_target = 1.00
-            be_trigger = 1.00
+            rr_target = 0.75 if is_sniper else 1.00
+            be_trigger = 0.45 if is_sniper else 1.00
             slip = slippage_pts
         else:
             sl_pct = 0.0040  # 0.40% for NIFTY 50
-            rr_target = 0.90
-            be_trigger = 1.00
+            rr_target = 0.75 if is_sniper else 0.90
+            be_trigger = 0.45 if is_sniper else 1.00
             slip = slippage_pts
 
         # 3. Simulate Walk-forward Trading
@@ -253,11 +254,17 @@ class BacktestEngine:
                 elif not in_position and not is_eod and i < len(day_candles) - 30:
                     t_hour = c.timestamp.hour
                     t_min = c.timestamp.minute
+                    mins_now = t_hour * 60 + t_min
 
-                    # Filter out midday lunch consolidation (11:30 to 13:15 IST)
+                    # Filter out midday lunch consolidation (11:30 to 13:15 IST; stricter 11:15-13:30 in Sniper)
                     is_lunch_hours = (t_hour == 11 and t_min >= 30) or (t_hour == 12) or (t_hour == 13 and t_min < 15)
+                    in_entry_window = (
+                        ((9 * 60 + 30) <= mins_now <= (11 * 60 + 15) or (13 * 60 + 30) <= mins_now <= (14 * 60 + 30))
+                        if is_sniper else not is_lunch_hours
+                    )
+                    vol_mult = 1.50 if is_sniper else 0.95
 
-                    if trades_today < 2 and not is_lunch_hours:
+                    if trades_today < 2 and in_entry_window:
                         vol_window = volumes[max(0, i - 15):i]
                         avg_vol = sum(vol_window) / len(vol_window) if vol_window else c.volume
 
@@ -274,7 +281,7 @@ class BacktestEngine:
                             and ema9 > ema21
                             and c.close > c.open
                             and is_bull_candle
-                            and c.volume >= 0.95 * avg_vol
+                            and c.volume >= vol_mult * avg_vol
                         )
 
                         # Setup 2: Bearish Breakdown + Retest & Rejection
@@ -285,7 +292,7 @@ class BacktestEngine:
                             and ema9 < ema21
                             and c.close < c.open
                             and is_bear_candle
-                            and c.volume >= 0.95 * avg_vol
+                            and c.volume >= vol_mult * avg_vol
                         )
 
                         risk_amount = initial_capital * (risk_per_trade_pct / 100.0)

@@ -1600,7 +1600,7 @@ class StockScreenerService:
                 elif (signal == "BUY" and is_upper_rejection_trap) or (signal == "SELL" and is_lower_absorption_trap):
                     entry_status = "WAIT_FOR_DIP"
                     entry_badge = "🟡 REJECTION WICK (WAIT FOR RETEST)"
-                elif (vwap_dist_pct <= 0.35 or (0.15 <= vwap_dist_atr <= 0.40)) and vwap_dist_atr <= 0.60 and rvol >= 1.35 and (
+                elif stock_range_pct >= 1.00 and (vwap_dist_pct <= 0.35 or (0.15 <= vwap_dist_atr <= 0.40)) and vwap_dist_atr <= 0.60 and rvol >= 1.35 and (
                     (signal == "BUY" and range_pos >= 0.55 and price >= open_p) or
                     (signal == "SELL" and range_pos <= 0.45 and price <= open_p)
                 ):

@@ -234,7 +234,7 @@ class SetupTrackerEngine:
                         else:
                             pos["vwap_breach_count"] = 0
 
-                        # B. Stagnation Time-Stop (Open > 35m and underwater by >= 0.30%)
+                        # B. Stagnation Time-Stop (Open > 60m and underwater by >= 0.90% ROI on 2x margin = 0.45% price move)
                         entry_t_str = pos.get("entry_time")
                         if entry_t_str and pos["setup_id"] not in [s[0] for s in setups_to_close]:
                             try:
@@ -242,8 +242,8 @@ class SetupTrackerEngine:
                                 if edt.tzinfo is None:
                                     edt = edt.replace(tzinfo=IST)
                                 elapsed_mins = (now_ist - edt).total_seconds() / 60.0
-                                if elapsed_mins >= 35.0 and pos.get("unrealized_pnl", 0.0) < 0:
-                                    if abs(pos.get("pnl_pct", 0.0)) >= 0.30:
+                                if elapsed_mins >= 60.0 and pos.get("unrealized_pnl", 0.0) < 0:
+                                    if abs(pos.get("pnl_pct", 0.0)) >= 0.90:
                                         logger.info(f"⏱️ [STAGNATION EXIT] {sym}: Stalled after {elapsed_mins:.0f}m.")
                                         setups_to_close.append((pos["setup_id"], "STAGNATION_EXIT", current_price))
                             except Exception:
@@ -331,7 +331,7 @@ class SetupTrackerEngine:
                         else:
                             pos["vwap_breach_count"] = 0
 
-                        # B. Stagnation Time-Stop
+                        # B. Stagnation Time-Stop (Open > 60m and underwater by >= 0.90% ROI on 2x margin = 0.45% price move)
                         entry_t_str = pos.get("entry_time")
                         if entry_t_str and pos["setup_id"] not in [s[0] for s in setups_to_close]:
                             try:
@@ -339,8 +339,8 @@ class SetupTrackerEngine:
                                 if edt.tzinfo is None:
                                     edt = edt.replace(tzinfo=IST)
                                 elapsed_mins = (now_ist - edt).total_seconds() / 60.0
-                                if elapsed_mins >= 35.0 and pos.get("unrealized_pnl", 0.0) < 0:
-                                    if abs(pos.get("pnl_pct", 0.0)) >= 0.30:
+                                if elapsed_mins >= 60.0 and pos.get("unrealized_pnl", 0.0) < 0:
+                                    if abs(pos.get("pnl_pct", 0.0)) >= 0.90:
                                         logger.info(f"⏱️ [STAGNATION EXIT] {sym}: Stalled after {elapsed_mins:.0f}m.")
                                         setups_to_close.append((pos["setup_id"], "STAGNATION_EXIT", current_price))
                             except Exception:

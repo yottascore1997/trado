@@ -594,7 +594,7 @@ def test_true_breakeven_covers_brokerage_and_charges():
 
 
 def test_stagnation_time_stop_prevents_eod_drift():
-    """Validates that a position underwater for >45 minutes triggers STAGNATION_EXIT rather than drifting to EOD."""
+    """Validates that a position underwater for >75 minutes (>=0.55%) triggers STAGNATION_EXIT rather than drifting to EOD."""
     engine = PaperTradingEngine(initial_budget=50000.0, persist=False)
     pos = engine.open_position(
         symbol="HCLTECH",
@@ -606,13 +606,13 @@ def test_stagnation_time_stop_prevents_eod_drift():
         margin_required=5492.0,
     )
 
-    # Simulate position entered 50 minutes prior during normal market session
+    # Simulate position entered 80 minutes prior during normal market session
     from datetime import datetime, timezone, timedelta
     market_time = datetime(2026, 9, 23, 11, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
-    t_entry = market_time.astimezone(timezone.utc) - timedelta(minutes=50)
+    t_entry = market_time.astimezone(timezone.utc) - timedelta(minutes=80)
     engine.open_positions[0]["entry_time"] = t_entry.isoformat()
 
-    # Price dropped by 0.5% (underwater, stagnant)
+    # Price dropped by 0.58% (underwater >= 0.55%, stagnant >= 75m)
     underwater_price = 1365.0
     engine.process_market_tick(
         {"NSE_EQ:HCLTECH": {"last_price": underwater_price}},
@@ -623,6 +623,168 @@ def test_stagnation_time_stop_prevents_eod_drift():
     trade = engine.closed_trades[-1]
     assert trade["symbol"] == "HCLTECH"
     assert trade["exit_reason"] == "STAGNATION_EXIT"
+
+
+def test_stagnation_ignores_mild_midday_dip_and_partial_books_at_half_target():
+    """Validates that -0.35% dip at 45m is NOT killed prematurely, and 50% target books half qty while trailing SL."""
+    from datetime import datetime, timezone, timedelta
+
+    engine = PaperTradingEngine(initial_budget=50000.0, persist=False)
+    engine.open_position(
+        symbol="TATASTEEL",
+        side="BUY",
+        quantity=200,
+        entry_price=164.0,
+        stop_loss=162.36,   # 1.0% SL
+        target_price=167.28,  # 2.0% Target (1:2 R:R)
+        margin_required=6560.0,
+    )
+
+    market_time = datetime(2026, 12, 8, 11, 15, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    engine.open_positions[0]["entry_time"] = (market_time.astimezone(timezone.utc) - timedelta(minutes=45)).isoformat()
+
+    # -0.35% dip at 45m should NOT trigger STAGNATION_EXIT (like ICICIBANK/ITC on 2026-12-08)
+    engine.process_market_tick(
+        {"NSE_EQ:TATASTEEL": {"last_price": 163.42}},
+        current_time=market_time,
+    )
+    assert len(engine.open_positions) == 1
+
+    # Move crosses 50% of target distance (165.65 > 165.64): books 50% (100 sh) and locks 25% on remaining 100 sh
+    engine.process_market_tick(
+        {"NSE_EQ:TATASTEEL": {"last_price": 165.65}},
+        current_time=market_time + timedelta(minutes=10),
+    )
+    assert len(engine.open_positions) == 1
+    pos = engine.open_positions[0]
+    assert pos["partial_booked"] is True
+    assert pos["partial_qty"] == 100
+    assert pos["quantity"] == 100
+    assert pos["partial_gross"] == 165.0
+
+    # Pullback hits trailing SL (164.82): closes remaining 100 sh + adds partial_gross (165 + 80 = 245 gross)
+    engine.process_market_tick(
+        {"NSE_EQ:TATASTEEL": {"last_price": 164.80}},
+        current_time=market_time + timedelta(minutes=20),
+    )
+    assert len(engine.open_positions) == 0
+    trade = engine.closed_trades[-1]
+    assert trade["exit_reason"] == "TRAILING_SL_HIT"
+    assert trade["quantity"] == 200
+    assert trade["gross_pnl"] == 245.0
+
+
+def test_sniper_mode_windows_and_quality_gates():
+    """Validates Sniper Hybrid entry hours (midday chop block), quality gates (ai_score/rvol/range), and toggle."""
+    engine = PaperTradingEngine(initial_budget=100000.0, persist=False, sniper_mode=True)
+    midday_chop = datetime(2026, 12, 9, 12, 15, tzinfo=IST)
+    morning_sniper = datetime(2026, 12, 9, 10, 15, tzinfo=IST)
+
+    a_plus_setup = {
+        "symbol": "TATASTEEL",
+        "signal": "BUY",
+        "price": 165.0,
+        "entry_price": 165.0,
+        "stop_loss": 163.35,   # 1.0% SL
+        "target_price": 168.30,  # 2.0% T2
+        "suggested_qty": 100,
+        "setup_tier": "A+",
+        "entry_status": "READY_NOW",
+        "alignment_status": "ALIGNED_BULLISH",
+        "index_aligned": True,
+        "ai_score": 88,
+        "rvol": 1.9,
+        "stock_range_pct": 1.35,
+    }
+    quotes = {"NSE_EQ:TATASTEEL": {"last_price": 165.0}}
+
+    # 1. Midday 12:15 PM blocked in Sniper Mode
+    engine.process_market_tick(quotes, top_setups=[a_plus_setup], current_time=midday_chop)
+    assert len(engine.open_positions) == 0
+
+    # 2. Morning 10:15 AM blocks weak ai_score (80 < 85)
+    weak_setup = dict(a_plus_setup, ai_score=80)
+    engine.process_market_tick(quotes, top_setups=[weak_setup], current_time=morning_sniper)
+    assert len(engine.open_positions) == 0
+
+    # 3. Morning 10:15 AM accepts high-quality A+ setup with SNIPER_HYBRID profile
+    engine.process_market_tick(quotes, top_setups=[a_plus_setup], current_time=morning_sniper)
+    assert len(engine.open_positions) == 1
+    assert engine.open_positions[0]["strategy_mode"] == "SNIPER_HYBRID"
+    assert engine.open_positions[0]["partial_book_fraction"] == 0.70
+
+    # 4. Standard mode toggle allows midday trading when toggled off
+    assert engine.toggle_sniper_mode(False) is False
+    infy_setup = dict(a_plus_setup, symbol="INFY", sector="IT Services", price=1800.0, entry_price=1800.0, stop_loss=1782.0, target_price=1836.0, suggested_qty=10)
+    engine.process_market_tick({"NSE_EQ:INFY": {"last_price": 1800.0}}, top_setups=[infy_setup], current_time=midday_chop)
+    assert len(engine.open_positions) == 2
+
+
+def test_sniper_mode_fast_be_partial_t1_and_green_day_lock():
+    """Validates Sniper Fast BE (+0.30%), T1 (+0.55% booking 70% qty), and Green-Day Lock stopping overtrading."""
+    engine = PaperTradingEngine(initial_budget=100000.0, persist=False, sniper_mode=True)
+    morning_sniper = datetime(2026, 12, 9, 10, 15, tzinfo=IST)
+
+    pos = engine.open_position(
+        symbol="RELIANCE",
+        side="BUY",
+        quantity=100,
+        entry_price=1000.0,
+        stop_loss=990.0,      # 1.0% SL
+        target_price=1020.0,  # 2.0% T2 (gain_ratio at +0.30% is 0.15 < 0.35; at +0.55% is 0.275 < 0.50!)
+        margin_required=20000.0,
+        entry_time=morning_sniper.astimezone(timezone.utc),
+        strategy_mode="SNIPER_HYBRID",
+        partial_book_fraction=0.70,
+    )
+
+    # 1. +0.32% move triggers SNIPER FAST BE even though gain_ratio < 0.35
+    engine.process_market_tick(
+        {"NSE_EQ:RELIANCE": {"last_price": 1003.20}},
+        current_time=morning_sniper + timedelta(minutes=5),
+    )
+    assert pos["trailing_stage"] == "BREAKEVEN"
+    assert pos["stop_loss"] > 1000.0
+
+    # 2. +0.56% move triggers SNIPER T1: books 70% (70 sh) & locks +0.20%+ on remaining 30 sh
+    engine.process_market_tick(
+        {"NSE_EQ:RELIANCE": {"last_price": 1005.60}},
+        current_time=morning_sniper + timedelta(minutes=10),
+    )
+    assert pos["partial_booked"] is True
+    assert pos["partial_qty"] == 70
+    assert pos["quantity"] == 30
+    assert pos["trailing_stage"] == "PROFIT_LOCK"
+    assert pos["stop_loss"] >= 1002.0
+
+    # 3. Close remaining runner on target -> Green-Day Lock halts extra trades today
+    engine.process_market_tick(
+        {"NSE_EQ:RELIANCE": {"last_price": 1020.0}},
+        current_time=morning_sniper + timedelta(minutes=25),
+    )
+    assert len(engine.open_positions) == 0
+    assert engine.closed_trades[-1]["net_pnl"] > 0
+
+    next_setup = [{
+        "symbol": "ICICIBANK",
+        "signal": "BUY",
+        "price": 1200.0,
+        "entry_price": 1200.0,
+        "stop_loss": 1188.0,
+        "target_price": 1224.0,
+        "suggested_qty": 10,
+        "setup_tier": "A+",
+        "entry_status": "READY_NOW",
+        "ai_score": 90,
+        "rvol": 2.0,
+        "stock_range_pct": 1.5,
+    }]
+    engine.process_market_tick(
+        {"NSE_EQ:ICICIBANK": {"last_price": 1200.0}},
+        top_setups=next_setup,
+        current_time=morning_sniper + timedelta(minutes=40),
+    )
+    assert len(engine.open_positions) == 0  # Halted by Sniper Green-Day Lock!
 
 
 def test_counter_trend_blocked_from_auto_entry():

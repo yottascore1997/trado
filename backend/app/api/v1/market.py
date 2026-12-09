@@ -490,6 +490,24 @@ async def toggle_paper_auto_trading(payload: Optional[dict] = None):
     }
 
 
+@router.post("/paper/toggle-sniper")
+async def toggle_paper_sniper_mode(payload: Optional[dict] = None):
+    """
+    Enables or disables Sniper Hybrid Mode (9:30-11:15 & 1:30-2:30 IST, +0.55% 70% T1, max 2 trades/day).
+    """
+    from app.services.paper_trading_engine import paper_trading_engine
+    enabled = payload.get("enabled") if payload else None
+    new_state = paper_trading_engine.toggle_sniper_mode(enabled)
+    return {
+        "sniper_mode": new_state,
+        "mode": "SNIPER_HYBRID" if new_state else "STANDARD",
+        "message": (
+            "Sniper Hybrid Mode ON: Active 9:30-11:15 & 1:30-2:30 IST, T1 +0.55% (70% book), Max 2/day."
+            if new_state else "Standard Balanced Mode ON: 1:1 / 1:2 R:R across full 9:30-14:45 window."
+        ),
+    }
+
+
 @router.post("/paper/close-position")
 async def close_paper_position(payload: dict):
     """
