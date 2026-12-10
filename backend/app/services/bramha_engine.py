@@ -191,11 +191,53 @@ class BramhaEngine:
         df["macd_signal"] = df["macd"].ewm(span=9, adjust=False).mean()
         df["macd_hist"] = df["macd"] - df["macd_signal"]
 
-        # 5. Relative Volume vs 20-bar 5m average
+        # 5. Relative Volume vs 20-bar 5m average + Pullback RVOL vs recent 8-bar median (immune to 9:15 opening spike)
         vol_sma = vol.rolling(20, min_periods=1).mean().fillna(vol)
         df["rvol"] = (vol / vol_sma.replace(0.0, 1.0)).clip(0.1, 6.0)
+        vol_med8 = vol.rolling(8, min_periods=1).median().fillna(vol)
+        df["pullback_rvol"] = (vol / vol_med8.replace(0.0, 1.0)).clip(0.1, 6.0)
+        candle_span = (high - low).replace(0.0, 0.01)
+        df["body_ratio"] = ((close - open_p).abs() / candle_span).clip(0.0, 1.0)
 
         return df
+
+    @staticmethod
+    def _normalize_ts_df(df: pd.DataFrame) -> pd.DataFrame:
+        if df is None or df.empty:
+            return pd.DataFrame()
+        out = df.copy()
+        ts = pd.to_datetime(out["timestamp"])
+        if ts.dt.tz is None:
+            ts = ts.dt.tz_localize(IST)
+        else:
+            ts = ts.dt.tz_convert(IST)
+        out["timestamp"] = ts
+        return out
+
+    @staticmethod
+    def fetch_multi_day_5m_df(symbol: str) -> pd.DataFrame:
+        """
+        Combines past ~10 trading days of 5m historical candles + today's live 1m->5m candles
+        so ATR(10), SuperTrend(10,3), and MACD(12,26,9) match TradingView / broker charts cleanly
+        while Session VWAP resets daily at 09:15 IST.
+        """
+        from app.services.stock_screener import stock_screener_service
+
+        hist_list = stock_screener_service.fetch_historical_5m_candles(symbol)
+        c1m_list = stock_screener_service.fetch_intraday_candles(symbol)
+
+        hist_df = BramhaEngine._normalize_ts_df(pd.DataFrame(hist_list)) if hist_list else pd.DataFrame()
+        live_df = (
+            BramhaEngine._normalize_ts_df(resample_candles_df(pd.DataFrame(c1m_list), "5m"))
+            if c1m_list else pd.DataFrame()
+        )
+
+        frames = [f for f in (hist_df, live_df) if not f.empty]
+        if not frames:
+            return pd.DataFrame()
+        combined = pd.concat(frames, ignore_index=True)
+        combined = combined.drop_duplicates(subset=["timestamp"], keep="last").sort_values("timestamp").reset_index(drop=True)
+        return combined
 
     @staticmethod
     def _format_bar_time(ts_val: Any) -> str:
@@ -235,6 +277,8 @@ class BramhaEngine:
         vwap_dist_pct = round(float(latest["vwap_dist_pct"]), 3)
         vwap_dist_atr = round(float(latest["vwap_dist_atr"]), 2)
         rvol = round(float(latest["rvol"]), 2)
+        pullback_rvol = round(float(latest["pullback_rvol"]), 2)
+        body_ratio = round(float(latest["body_ratio"]), 2)
 
         curr_macd = round(float(latest["macd"]), 4)
         curr_sig = round(float(latest["macd_signal"]), 4)
@@ -312,16 +356,23 @@ class BramhaEngine:
             target_1 = round(price - max(sl_dist, price * 0.0055), 2)
             target_2 = round(price - (sl_dist * 2.0), 2)
 
-        # Optional Chop Guard diagnostics (NIFTY alignment + RVOL + lunch chop)
+        # Optional Chop Guard diagnostics (NIFTY alignment + Pullback-aware volume & candle body + lunch chop)
+        t_pb_rvol = round(float(trigger_row["pullback_rvol"]), 2)
+        t_body_ratio = round(float(trigger_row["body_ratio"]), 2)
+        t_close = float(trigger_row["close"])
+        t_open = float(trigger_row["open"])
         guard_blocked_reason: Optional[str] = None
         if confirmed_signal in ("BUY", "SELL") and chop_guard_enabled:
             dt_now = current_time if current_time is not None else datetime.now(IST)
             mins = dt_now.hour * 60 + dt_now.minute
             is_lunch = (11 * 60 + 30) <= mins < (13 * 60 + 15)
+            wrong_dir_candle = (confirmed_signal == "BUY" and t_close <= t_open) or (confirmed_signal == "SELL" and t_close >= t_open)
             if is_lunch:
                 guard_blocked_reason = "Chop Guard: Midday Chop Hours (11:30-13:15 IST)"
-            elif rvol < 1.20:
-                guard_blocked_reason = f"Chop Guard: Low Volume (RVOL {rvol}x < 1.20x)"
+            elif t_pb_rvol < 0.75:
+                guard_blocked_reason = f"Chop Guard: Dry Pullback Volume ({t_pb_rvol}x < 0.75x 8-bar median)"
+            elif t_body_ratio < 0.30 or wrong_dir_candle:
+                guard_blocked_reason = f"Chop Guard: Weak / Indecisive Trigger Candle (Body {int(t_body_ratio * 100)}%)"
             elif nifty_trend == "BEARISH" and confirmed_signal == "BUY":
                 guard_blocked_reason = "Chop Guard: Counter-trend BUY vs Bearish NIFTY"
             elif nifty_trend == "BULLISH" and confirmed_signal == "SELL":
@@ -421,6 +472,10 @@ class BramhaEngine:
             "prev_signal": prev_sig,
             "cross_type": cross_type,
             "rvol": rvol,
+            "pullback_rvol": pullback_rvol,
+            "trigger_pullback_rvol": t_pb_rvol,
+            "trigger_body_ratio": t_body_ratio,
+            "is_multiday_warmed": len(df_ind) >= 50,
             "atr": atr,
             "confluence_score": confluence_score,
             "dominant_side": dominant_side,
@@ -505,9 +560,7 @@ class BramhaEngine:
             if candidates and getattr(stock_screener_service, "_last_quotes_from_upstox", False):
                 def _load_one(s: str) -> Tuple[str, pd.DataFrame]:
                     try:
-                        c1m = stock_screener_service.fetch_intraday_candles(s)
-                        if c1m:
-                            return s, resample_candles_df(pd.DataFrame(c1m), "5m")
+                        return s, self.fetch_multi_day_5m_df(s)
                     except Exception:
                         pass
                     return s, pd.DataFrame()
@@ -809,9 +862,7 @@ class BramhaEngine:
         """Inspects any single NIFTY 100 symbol in detail with full 5m chart & 3-indicator proof."""
         sym = symbol.strip().upper()
         if candles_df is None:
-            from app.services.stock_screener import stock_screener_service
-            c1m = stock_screener_service.fetch_intraday_candles(sym)
-            candles_df = resample_candles_df(pd.DataFrame(c1m), "5m") if c1m else pd.DataFrame()
+            candles_df = self.fetch_multi_day_5m_df(sym)
 
         if candles_df is None or candles_df.empty:
             return {"error": f"No live 5m Upstox intraday candles available for {sym}.", "symbol": sym}

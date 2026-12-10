@@ -809,7 +809,7 @@ export const BramhaDashboard: React.FC = () => {
                         )}
                       </div>
                       <div className="text-xs font-mono text-slate-300">
-                        Price: ₹{sig.price} | ST: ₹{sig.supertrend} | VWAP: ₹{sig.vwap} ({sig.vwap_dist_pct >= 0 ? "+" : ""}{sig.vwap_dist_pct}%) | RVOL: {sig.rvol}x | SL: ₹{sig.stop_loss} → T1: ₹{sig.target_1} / T2: ₹{sig.target_2}
+                        Price: ₹{sig.price} | ST: ₹{sig.supertrend} | VWAP: ₹{sig.vwap} ({sig.vwap_dist_pct >= 0 ? "+" : ""}{sig.vwap_dist_pct}%) | PB-Vol: {sig.trigger_pullback_rvol ?? sig.pullback_rvol ?? sig.rvol}x | Bars: {sig.candle_count || 0}{sig.is_multiday_warmed ? " (TV Sync)" : ""} | SL: ₹{sig.stop_loss} → T1: ₹{sig.target_1} / T2: ₹{sig.target_2}
                       </div>
                       <div className="text-[11px] font-mono text-slate-400">
                         {sig.entry_proof?.macd?.detail}

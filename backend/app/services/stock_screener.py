@@ -813,6 +813,79 @@ class StockScreenerService:
                 return self._cached_quotes
         return {}
 
+    def _resolve_upstox_key(self, symbol: str) -> str:
+        if symbol in ("NIFTY 50", "NIFTY"):
+            return "NSE_INDEX|Nifty 50"
+        if symbol in ("BANK NIFTY", "BANKNIFTY", "NIFTY BANK"):
+            return "NSE_INDEX|Nifty Bank"
+        return self.UPSTOX_EQUITY_KEYS.get(symbol, f"NSE_EQ|{symbol}")
+
+    @staticmethod
+    def _parse_upstox_candles_response(res: Any) -> List[Dict[str, Any]]:
+        raw_candles = res.json().get("data", {}).get("candles", [])
+        candles = []
+        for row in raw_candles:
+            try:
+                candles.append({
+                    "timestamp": datetime.fromisoformat(row[0]),
+                    "open": float(row[1]),
+                    "high": float(row[2]),
+                    "low": float(row[3]),
+                    "close": float(row[4]),
+                    "volume": float(row[5]),
+                })
+            except Exception:
+                continue
+        candles.sort(key=lambda x: x["timestamp"])
+        return candles
+
+    def fetch_historical_5m_candles(self, symbol: str, days_back: int = 12) -> List[Dict[str, Any]]:
+        """
+        Fetches past multi-day 5-minute historical candles from Upstox API V2 (cached 15 mins)
+        so ATR, SuperTrend(10,3), and MACD(12,26,9) warm up continuously across sessions
+        matching TradingView / broker charts.
+        """
+        import urllib.parse
+        import httpx
+        from app.config import settings
+
+        if not getattr(self, "_last_quotes_from_upstox", False):
+            return []
+        if settings.MARKET_DATA_PROVIDER.upper() != "UPSTOX" or not settings.UPSTOX_ACCESS_TOKEN:
+            return []
+
+        if not hasattr(self, "_hist_5m_cache"):
+            self._hist_5m_cache = {}
+
+        now_utc = datetime.now(timezone.utc)
+        today_ist = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+        cache_key = f"{symbol}_{today_ist.isoformat()}"
+        cached = self._hist_5m_cache.get(cache_key)
+        if cached:
+            fetched_at, candles = cached
+            if (now_utc - fetched_at).total_seconds() < 900.0:
+                return candles
+
+        encoded_key = urllib.parse.quote(self._resolve_upstox_key(symbol), safe="")
+        to_date = today_ist.isoformat()
+        from_date = (today_ist - timedelta(days=days_back)).isoformat()
+        url = f"https://api.upstox.com/v2/historical-candle/{encoded_key}/5minute/{to_date}/{from_date}"
+        headers = {
+            "Accept": "application/json",
+            "Authorization": f"Bearer {settings.UPSTOX_ACCESS_TOKEN}",
+        }
+
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                res = client.get(url, headers=headers)
+                if res.status_code == 200:
+                    candles = self._parse_upstox_candles_response(res)
+                    self._hist_5m_cache[cache_key] = (now_utc, candles)
+                    return candles
+        except Exception as e:
+            logger.debug(f"Historical 5m candle fetch failed for {symbol}: {e}")
+        return []
+
     def fetch_intraday_candles(self, symbol: str) -> List[Dict[str, Any]]:
         """
         Fetches today's 1-minute intraday candles for a symbol from Upstox API V2
@@ -838,13 +911,7 @@ class StockScreenerService:
             if (now_utc - fetched_at).total_seconds() < 60.0:
                 return candles
 
-        if symbol in ("NIFTY 50", "NIFTY"):
-            key = "NSE_INDEX|Nifty 50"
-        elif symbol in ("BANK NIFTY", "BANKNIFTY", "NIFTY BANK"):
-            key = "NSE_INDEX|Nifty Bank"
-        else:
-            key = self.UPSTOX_EQUITY_KEYS.get(symbol, f"NSE_EQ|{symbol}")
-        encoded_key = urllib.parse.quote(key, safe="")
+        encoded_key = urllib.parse.quote(self._resolve_upstox_key(symbol), safe="")
         url = f"https://api.upstox.com/v2/historical-candle/intraday/{encoded_key}/1minute"
         headers = {
             "Accept": "application/json",
@@ -855,22 +922,7 @@ class StockScreenerService:
             with httpx.Client(timeout=4.0) as client:
                 res = client.get(url, headers=headers)
                 if res.status_code == 200:
-                    raw_candles = res.json().get("data", {}).get("candles", [])
-                    candles = []
-                    for row in raw_candles:
-                        try:
-                            dt = datetime.fromisoformat(row[0])
-                            candles.append({
-                                "timestamp": dt,
-                                "open": float(row[1]),
-                                "high": float(row[2]),
-                                "low": float(row[3]),
-                                "close": float(row[4]),
-                                "volume": float(row[5]),
-                            })
-                        except Exception:
-                            continue
-                    candles.sort(key=lambda x: x["timestamp"])
+                    candles = self._parse_upstox_candles_response(res)
                     self._candle_cache[symbol] = (now_utc, candles)
                     return candles
         except Exception as e:
