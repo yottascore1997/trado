@@ -17,6 +17,7 @@ import { TradingPlanController, TradingPlanData } from "@/components/TradingPlan
 import { PaperTradingDashboard } from "@/components/PaperTradingDashboard";
 import { TodayTradesDashboard } from "@/components/TodayTradesDashboard";
 import { SmartTradeAIDashboard } from "@/components/SmartTradeAIDashboard";
+import { BramhaDashboard } from "@/components/BramhaDashboard";
 import {
   Activity,
   ShieldCheck,
@@ -1261,6 +1262,11 @@ export default function DashboardPage() {
           {/* TAB 11: SMARTTRADE AI (NEW TAB)                           */}
           {/* ========================================================= */}
           {activeTab === "smarttrade_ai" && <SmartTradeAIDashboard />}
+
+          {/* ========================================================= */}
+          {/* TAB 12: BRAMHA (TRIPLE CONFLUENCE STRATEGY)               */}
+          {/* ========================================================= */}
+          {activeTab === "bramha" && <BramhaDashboard />}
 
           {/* ========================================================= */}
           {/* TAB 10: SETTINGS                                          */}

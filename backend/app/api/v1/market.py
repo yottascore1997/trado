@@ -675,6 +675,67 @@ async def reset_smarttrade_today():
     return {"success": True, "today_ledger": smarttrade_ai_engine.reset_today_ledger()}
 
 
+# =========================================================================
+# BRAMHA: NIFTY 100 TRIPLE-CONFLUENCE (SUPERTREND + VWAP + MACD CROSS) API
+# =========================================================================
+
+@router.get("/bramha/dashboard")
+async def get_bramha_dashboard(force_refresh: bool = Query(False)):
+    """
+    Scans NIFTY 100 5m candles for SuperTrend + Near VWAP + MACD Crossover (3/3 Confluence),
+    returns confirmed entries, forming radar, open positions, closed ledger, and visual proof bars.
+    """
+    from app.services.bramha_engine import bramha_engine
+    return bramha_engine.scan_nifty100(force_refresh=force_refresh)
+
+
+@router.get("/bramha/inspect/{symbol}")
+async def inspect_bramha_symbol(symbol: str):
+    """Returns detailed 5m chart bars and 3-indicator proof for any NIFTY 100 stock."""
+    from app.services.bramha_engine import bramha_engine
+    return bramha_engine.inspect_symbol(symbol)
+
+
+@router.post("/bramha/toggle-auto")
+async def toggle_bramha_auto_trading(payload: Optional[dict] = None):
+    """Arms or pauses automated Bramha 3/3 confluence entries."""
+    from app.services.bramha_engine import bramha_engine
+    enabled = payload.get("enabled") if payload else None
+    state = bramha_engine.toggle_auto_trading(enabled)
+    return {"auto_trading_enabled": state}
+
+
+@router.post("/bramha/toggle-chop-guard")
+async def toggle_bramha_chop_guard(payload: Optional[dict] = None):
+    """Enables or disables Chop Guard (NIFTY alignment + RVOL >= 1.2x + lunch filter)."""
+    from app.services.bramha_engine import bramha_engine
+    enabled = payload.get("enabled") if payload else None
+    state = bramha_engine.toggle_chop_guard(enabled)
+    return {"chop_guard_enabled": state}
+
+
+@router.post("/bramha/close-position")
+async def close_bramha_position(payload: dict):
+    """Manually closes an open Bramha paper position."""
+    from app.services.bramha_engine import bramha_engine
+    position_id = payload.get("position_id")
+    if not position_id:
+        raise HTTPException(status_code=400, detail="Missing position_id")
+    res = bramha_engine.close_position(position_id, reason="MANUAL_CLOSE")
+    if not res:
+        raise HTTPException(status_code=404, detail="Bramha position not found")
+    return res
+
+
+@router.post("/bramha/reset")
+async def reset_bramha_wallet(payload: Optional[dict] = None):
+    """Resets Bramha virtual portfolio cleanly."""
+    from app.services.bramha_engine import bramha_engine
+    budget = payload.get("budget", 50000.0) if payload else 50000.0
+    bramha_engine.reset_account(budget)
+    return {"success": True, "summary": bramha_engine.get_summary()}
+
+
 
 
 
