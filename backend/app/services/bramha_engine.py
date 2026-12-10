@@ -440,6 +440,8 @@ class BramhaEngine:
         current_time: Optional[datetime] = None,
         bypass_session_guard: bool = False,
         force_refresh: bool = False,
+        live_quotes_override: Optional[Dict[str, Any]] = None,
+        nifty_trend_override: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Scans NIFTY 100 universe for Bramha Triple-Confluence setups.
@@ -464,17 +466,18 @@ class BramhaEngine:
             return cached
 
         universe_meta = {s["symbol"]: s.get("sector", "NSE Equity") for s in stock_screener_service.STOCKS_UNIVERSE}
-        nifty_trend = "NEUTRAL"
-        live_quotes: Dict[str, Any] = {}
+        nifty_trend = nifty_trend_override or "NEUTRAL"
+        live_quotes: Dict[str, Any] = dict(live_quotes_override) if live_quotes_override else {}
 
         if candles_by_symbol is None:
-            # Refresh live Upstox batch quotes & broad market trend
-            try:
-                screener_res = stock_screener_service.run_screener(mode="INTRADAY_STOCKS")
-                nifty_trend = screener_res.get("nifty_status", {}).get("trend", "NEUTRAL")
-                live_quotes = getattr(stock_screener_service, "_cached_quotes", None) or {}
-            except Exception as e:
-                logger.warning(f"Bramha screener batch quote warning: {e}")
+            # Refresh live Upstox batch quotes & broad market trend only when not passed by background screener
+            if live_quotes_override is None:
+                try:
+                    screener_res = stock_screener_service.run_screener(mode="INTRADAY_STOCKS")
+                    nifty_trend = screener_res.get("nifty_status", {}).get("trend", "NEUTRAL")
+                    live_quotes = getattr(stock_screener_service, "_cached_quotes", None) or {}
+                except Exception as e:
+                    logger.warning(f"Bramha screener batch quote warning: {e}")
 
             # Pre-select active/near-VWAP NIFTY 100 candidates + open position symbols for concurrent 5m candle fetch
             open_syms = {p["symbol"] for p in self.open_positions}
@@ -868,14 +871,57 @@ class BramhaEngine:
             })
         return results
 
+    def process_live_tick(
+        self,
+        live_quotes: Dict[str, Any],
+        nifty_trend: str = "NEUTRAL",
+        current_time: Optional[datetime] = None,
+    ) -> None:
+        """
+        Called by background market poller on every live Upstox tick:
+        - Immediately updates MTM & trailing exits for open Bramha positions
+        - Periodically (every 25s when live Upstox feed active) scans NIFTY 100 5m candles for new 3/3 entries
+        """
+        now_ist = current_time if current_time is not None else datetime.now(IST)
+        if live_quotes and self.open_positions:
+            self._process_positions_and_entries(
+                live_quotes=live_quotes,
+                eval_map={},
+                confirmed_signals=[],
+                now_ist=now_ist,
+            )
+
+        from app.services.stock_screener import stock_screener_service
+        if (
+            not os.environ.get("PYTEST_CURRENT_TEST")
+            and getattr(stock_screener_service, "_last_quotes_from_upstox", False)
+            and (
+                self._cached_scan_at is None
+                or (datetime.now(timezone.utc) - self._cached_scan_at).total_seconds() >= 25.0
+            )
+        ):
+            self.scan_nifty100(
+                force_refresh=True,
+                live_quotes_override=live_quotes,
+                nifty_trend_override=nifty_trend,
+                current_time=now_ist,
+            )
+
     def get_summary(self, current_time: Optional[datetime] = None) -> Dict[str, Any]:
         now = current_time if current_time is not None else datetime.now(IST)
         today_str = now.strftime("%Y-%m-%d")
         today_trades = [t for t in self.closed_trades if t.get("date") == today_str]
         today_realized = round(sum(t.get("net_pnl", 0.0) for t in today_trades), 2)
+        total_gross = round(sum(t.get("gross_pnl", 0.0) for t in self.closed_trades), 2)
+        total_charges = round(sum(t.get("charges", 0.0) for t in self.closed_trades), 2)
         total_realized = round(sum(t.get("net_pnl", 0.0) for t in self.closed_trades), 2)
         unrealized_mtm = round(sum(float(p.get("unrealized_pnl", 0.0)) for p in self.open_positions), 2)
+        today_total_pnl = round(today_realized + unrealized_mtm, 2)
+        total_net_pnl = round(total_realized + unrealized_mtm, 2)
+        total_roi_pct = round((total_net_pnl / max(self.wallet_budget, 1.0)) * 100.0, 2)
         wins = sum(1 for t in today_trades if t.get("net_pnl", 0.0) > 0)
+        total_wins = sum(1 for t in self.closed_trades if t.get("net_pnl", 0.0) > 0)
+        total_losses = sum(1 for t in self.closed_trades if t.get("net_pnl", 0.0) < 0)
 
         return {
             "wallet_budget": self.wallet_budget,
@@ -883,11 +929,20 @@ class BramhaEngine:
             "margin_locked": self.margin_locked,
             "unrealized_mtm": unrealized_mtm,
             "today_realized_pnl": today_realized,
+            "today_total_pnl": today_total_pnl,
+            "total_gross_pnl": total_gross,
+            "total_charges": total_charges,
             "total_realized_pnl": total_realized,
+            "total_net_pnl": total_net_pnl,
+            "total_roi_pct": total_roi_pct,
             "net_equity": round(self.wallet_budget + total_realized + unrealized_mtm, 2),
             "today_trades_count": len(today_trades),
             "today_wins": wins,
             "today_win_rate_pct": round((wins / max(len(today_trades), 1)) * 100.0, 1) if today_trades else 0.0,
+            "total_trades_count": len(self.closed_trades),
+            "total_wins": total_wins,
+            "total_losses": total_losses,
+            "total_win_rate_pct": round((total_wins / max(len(self.closed_trades), 1)) * 100.0, 1) if self.closed_trades else 0.0,
             "auto_trading_enabled": self.auto_trading_enabled,
             "chop_guard_enabled": self.chop_guard_enabled,
             "open_positions_count": len(self.open_positions),

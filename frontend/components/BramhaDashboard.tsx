@@ -604,54 +604,58 @@ export const BramhaDashboard: React.FC = () => {
         </div>
       </div>
 
-      {/* 4 Key Metrics */}
+      {/* 4 Key Metrics + Total Overall Profit/Loss */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800">
-          <span className="text-xs font-mono text-slate-400">Bramha Virtual Wallet</span>
-          <div className="text-2xl font-black font-mono text-white mt-1">
-            ₹{(summary.wallet_budget ?? 50000).toLocaleString("en-IN")}
+          <span className="text-xs font-mono text-slate-400">Total Profit / Loss (All-Time Net)</span>
+          <div
+            className={`text-2xl font-black font-mono mt-1 ${
+              (summary.total_net_pnl ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+            }`}
+          >
+            {(summary.total_net_pnl ?? 0) >= 0 ? "+" : ""}₹{(summary.total_net_pnl ?? 0).toFixed(2)}
           </div>
           <div className="text-[11px] font-mono text-slate-400 mt-1.5 flex justify-between">
-            <span>Avail: ₹{(summary.available_balance ?? 50000).toLocaleString("en-IN")}</span>
-            <span>Locked: ₹{(summary.margin_locked ?? 0).toLocaleString("en-IN")}</span>
+            <span>ROI: {summary.total_roi_pct ?? 0}%</span>
+            <span>Equity: ₹{(summary.net_equity ?? 50000).toLocaleString("en-IN")}</span>
           </div>
         </div>
 
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800">
-          <span className="text-xs font-mono text-slate-400">Live Running MTM</span>
+          <span className="text-xs font-mono text-slate-400">Today Total P&amp;L (Realized + MTM)</span>
           <div
             className={`text-2xl font-black font-mono mt-1 ${
-              (summary.unrealized_mtm ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+              (summary.today_total_pnl ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
             }`}
           >
-            {(summary.unrealized_mtm ?? 0) >= 0 ? "+" : ""}₹{(summary.unrealized_mtm ?? 0).toFixed(2)}
+            {(summary.today_total_pnl ?? 0) >= 0 ? "+" : ""}₹{(summary.today_total_pnl ?? 0).toFixed(2)}
           </div>
-          <div className="text-[11px] font-mono text-slate-400 mt-1.5">
-            Active Bramha Positions: {openPositions.length}
+          <div className="text-[11px] font-mono text-slate-400 mt-1.5 flex justify-between">
+            <span>Realized: ₹{(summary.today_realized_pnl ?? 0).toFixed(2)}</span>
+            <span>MTM: ₹{(summary.unrealized_mtm ?? 0).toFixed(2)}</span>
           </div>
         </div>
 
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800">
-          <span className="text-xs font-mono text-slate-400">Today Net P&amp;L (After Taxes)</span>
-          <div
-            className={`text-2xl font-black font-mono mt-1 ${
-              (summary.today_realized_pnl ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
-            }`}
-          >
-            {(summary.today_realized_pnl ?? 0) >= 0 ? "+" : ""}₹{(summary.today_realized_pnl ?? 0).toFixed(2)}
+          <span className="text-xs font-mono text-slate-400">Overall Record &amp; Win Rate</span>
+          <div className="text-2xl font-black font-mono text-white mt-1">
+            {summary.total_wins ?? 0}W / {summary.total_losses ?? 0}L{" "}
+            <span className="text-sm text-emerald-400">({summary.total_win_rate_pct ?? 0}%)</span>
           </div>
-          <div className="text-[11px] font-mono text-slate-400 mt-1.5">
-            Trades: {summary.today_trades_count ?? 0} • Win Rate: {summary.today_win_rate_pct ?? 0}%
+          <div className="text-[11px] font-mono text-slate-400 mt-1.5 flex justify-between">
+            <span>Total Trades: {summary.total_trades_count ?? 0}</span>
+            <span>Taxes: -₹{(summary.total_charges ?? 0).toFixed(2)}</span>
           </div>
         </div>
 
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800">
-          <span className="text-xs font-mono text-slate-400">NIFTY 100 Confluence Radar</span>
+          <span className="text-xs font-mono text-slate-400">Wallet &amp; NIFTY 100 Radar</span>
           <div className="text-2xl font-black font-mono text-amber-300 mt-1">
-            {confirmedSignals.length} <span className="text-sm font-normal text-slate-400">3/3 Confirmed</span>
+            {confirmedSignals.length} <span className="text-sm font-normal text-slate-400">3/3 Ready</span>
           </div>
-          <div className="text-[11px] font-mono text-slate-400 mt-1.5">
-            Forming Watchlist (2/3): {formingRadar.length} stocks
+          <div className="text-[11px] font-mono text-slate-400 mt-1.5 flex justify-between">
+            <span>Open: {openPositions.length}</span>
+            <span>Avail: ₹{(summary.available_balance ?? 50000).toLocaleString("en-IN")}</span>
           </div>
         </div>
       </div>

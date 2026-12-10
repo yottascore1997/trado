@@ -2333,6 +2333,17 @@ class StockScreenerService:
         except Exception as e:
             logger.warning(f"Error processing SmartTrade AI live tick: {e}")
 
+        # Process Bramha Triple-Confluence (SuperTrend + VWAP + MACD) Live Ticks & Auto-Trades
+        try:
+            from app.services.bramha_engine import bramha_engine
+            if live_quotes:
+                bramha_engine.process_live_tick(
+                    live_quotes,
+                    nifty_trend=nifty_status.get("trend", "NEUTRAL"),
+                )
+        except Exception as e:
+            logger.warning(f"Error processing Bramha live tick: {e}")
+
         market_session_info = {
             "is_active": is_active,
             "status": "MARKET_ACTIVE" if is_active else ("WEEKEND_SLEEP" if is_weekend else "OFF_HOURS_SLEEP"),

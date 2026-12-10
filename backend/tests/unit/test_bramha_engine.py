@@ -155,3 +155,32 @@ def test_bramha_auto_entry_and_closed_ledger_preserve_indicator_proof():
     assert closed["entry_proof"] is not None
     assert len(closed["chart_bars"]) > 0
     assert scan2["summary"]["today_win_rate_pct"] == 100.0
+    assert scan2["summary"]["total_net_pnl"] == closed["net_pnl"]
+    assert scan2["summary"]["today_total_pnl"] == closed["net_pnl"]
+    assert scan2["summary"]["total_trades_count"] == 1
+    assert scan2["summary"]["total_wins"] == 1
+    assert scan2["summary"]["total_charges"] == closed["charges"]
+
+    # Also verify background process_live_tick updates MTM and auto-exits open Bramha positions
+    engine.open_positions.append({
+        "position_id": "BRM-LIVE1",
+        "symbol": "TCS",
+        "side": "BUY",
+        "quantity": 10,
+        "entry_price": 4000.0,
+        "current_price": 4000.0,
+        "stop_loss": 3970.0,
+        "target_1": 4025.0,
+        "target_price": 4060.0,
+        "margin_required": 8000.0,
+        "strategy_mode": "SNIPER_HYBRID",
+        "partial_book_fraction": 0.70,
+        "entry_time": (t_enter + timedelta(minutes=20)).isoformat(),
+    })
+    engine.process_live_tick(
+        {"NSE_EQ:TCS": {"last_price": 4062.0}},
+        current_time=t_enter + timedelta(minutes=25),
+    )
+    assert len(engine.open_positions) == 0
+    assert len(engine.closed_trades) == 2
+    assert engine.get_summary(t_enter + timedelta(minutes=25))["total_trades_count"] == 2
