@@ -736,6 +736,65 @@ async def reset_bramha_wallet(payload: Optional[dict] = None):
     return {"success": True, "summary": bramha_engine.get_summary()}
 
 
+# =========================================================================
+# FIBONACCI: NIFTY 100 GOLDEN-ZONE RETRACEMENT & EXTENSION ENGINE API
+# =========================================================================
+
+@router.get("/fibonacci/dashboard")
+async def get_fibonacci_dashboard(force_refresh: bool = Query(False)):
+    """
+    Scans NIFTY 100 5m candles for Fibonacci Golden-Zone Retracement (0.382-0.618)
+    with rejection candle confirmation, 0.786 SL, 1.272/1.618 extensions & live P&L ledger.
+    """
+    from app.services.fibonacci_engine import fibonacci_engine
+    return fibonacci_engine.scan_nifty100(force_refresh=force_refresh)
+
+
+@router.get("/fibonacci/inspect/{symbol}")
+async def inspect_fibonacci_symbol(symbol: str):
+    """Returns detailed 5m Fibonacci chart bars and Golden-Zone proof for any NIFTY 100 stock."""
+    from app.services.fibonacci_engine import fibonacci_engine
+    return fibonacci_engine.inspect_symbol(symbol)
+
+
+@router.post("/fibonacci/toggle-auto")
+async def toggle_fibonacci_auto_trading(payload: Optional[dict] = None):
+    """Arms or pauses automated Fibonacci Golden-Zone entries."""
+    from app.services.fibonacci_engine import fibonacci_engine
+    enabled = payload.get("enabled") if payload else None
+    return {"auto_trading_enabled": fibonacci_engine.toggle_auto_trading(enabled)}
+
+
+@router.post("/fibonacci/toggle-chop-guard")
+async def toggle_fibonacci_chop_guard(payload: Optional[dict] = None):
+    """Enables or disables Chop Guard (pullback volume, lunch chop, NIFTY alignment)."""
+    from app.services.fibonacci_engine import fibonacci_engine
+    enabled = payload.get("enabled") if payload else None
+    return {"chop_guard_enabled": fibonacci_engine.toggle_chop_guard(enabled)}
+
+
+@router.post("/fibonacci/close-position")
+async def close_fibonacci_position(payload: dict):
+    """Manually closes an open Fibonacci paper position."""
+    from app.services.fibonacci_engine import fibonacci_engine
+    position_id = payload.get("position_id")
+    if not position_id:
+        raise HTTPException(status_code=400, detail="Missing position_id")
+    res = fibonacci_engine.close_position(position_id, reason="MANUAL_CLOSE")
+    if not res:
+        raise HTTPException(status_code=404, detail="Fibonacci position not found")
+    return res
+
+
+@router.post("/fibonacci/reset")
+async def reset_fibonacci_wallet(payload: Optional[dict] = None):
+    """Resets Fibonacci virtual portfolio cleanly."""
+    from app.services.fibonacci_engine import fibonacci_engine
+    budget = payload.get("budget", 50000.0) if payload else 50000.0
+    fibonacci_engine.reset_account(budget)
+    return {"success": True, "summary": fibonacci_engine.get_summary()}
+
+
 
 
 

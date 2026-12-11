@@ -2396,6 +2396,17 @@ class StockScreenerService:
         except Exception as e:
             logger.warning(f"Error processing Bramha live tick: {e}")
 
+        # Process Fibonacci Golden-Zone Live Ticks & Auto-Trades
+        try:
+            from app.services.fibonacci_engine import fibonacci_engine
+            if live_quotes:
+                fibonacci_engine.process_live_tick(
+                    live_quotes,
+                    nifty_trend=nifty_status.get("trend", "NEUTRAL"),
+                )
+        except Exception as e:
+            logger.warning(f"Error processing Fibonacci live tick: {e}")
+
         market_session_info = {
             "is_active": is_active,
             "status": "MARKET_ACTIVE" if is_active else ("WEEKEND_SLEEP" if is_weekend else "OFF_HOURS_SLEEP"),

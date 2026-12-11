@@ -18,6 +18,7 @@ import { PaperTradingDashboard } from "@/components/PaperTradingDashboard";
 import { TodayTradesDashboard } from "@/components/TodayTradesDashboard";
 import { SmartTradeAIDashboard } from "@/components/SmartTradeAIDashboard";
 import { BramhaDashboard } from "@/components/BramhaDashboard";
+import { FibonacciDashboard } from "@/components/FibonacciDashboard";
 import {
   Activity,
   ShieldCheck,
@@ -1267,6 +1268,11 @@ export default function DashboardPage() {
           {/* TAB 12: BRAMHA (TRIPLE CONFLUENCE STRATEGY)               */}
           {/* ========================================================= */}
           {activeTab === "bramha" && <BramhaDashboard />}
+
+          {/* ========================================================= */}
+          {/* TAB 13: FIBONACCI GOLDEN ZONE STRATEGY                    */}
+          {/* ========================================================= */}
+          {activeTab === "fibonacci" && <FibonacciDashboard />}
 
           {/* ========================================================= */}
           {/* TAB 10: SETTINGS                                          */}
