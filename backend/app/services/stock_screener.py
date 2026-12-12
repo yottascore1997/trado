@@ -2407,6 +2407,17 @@ class StockScreenerService:
         except Exception as e:
             logger.warning(f"Error processing Fibonacci live tick: {e}")
 
+        # Process Liquidity SMC Live Ticks & Auto-Trades
+        try:
+            from app.services.liquidity_smc_engine import liquidity_smc_engine
+            if live_quotes:
+                liquidity_smc_engine.process_live_tick(
+                    live_quotes,
+                    nifty_trend=nifty_status.get("trend", "NEUTRAL"),
+                )
+        except Exception as e:
+            logger.warning(f"Error processing Liquidity SMC live tick: {e}")
+
         market_session_info = {
             "is_active": is_active,
             "status": "MARKET_ACTIVE" if is_active else ("WEEKEND_SLEEP" if is_weekend else "OFF_HOURS_SLEEP"),

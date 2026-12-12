@@ -500,6 +500,15 @@ export const BramhaDashboard: React.FC = () => {
     if (res.ok) fetchDashboard(true);
   };
 
+  const handleToggleMtf = async () => {
+    const res = await fetch(apiUrl("/api/v1/market/bramha/toggle-mtf"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (res.ok) fetchDashboard(true);
+  };
+
   const handleClosePosition = async (positionId: string) => {
     const res = await fetch(apiUrl("/api/v1/market/bramha/close-position"), {
       method: "POST",
@@ -574,6 +583,18 @@ export const BramhaDashboard: React.FC = () => {
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>{summary.chop_guard_enabled !== false ? "CHOP GUARD: ON" : "CHOP GUARD: OFF"}</span>
+          </button>
+
+          <button
+            onClick={handleToggleMtf}
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold flex items-center gap-1.5 cursor-pointer border ${
+              summary.mtf_15m_enabled !== false
+                ? "bg-purple-950/80 text-purple-300 border-purple-700/70"
+                : "bg-slate-800 text-slate-400 border-slate-700"
+            }`}
+            title="Require 15m SuperTrend Trend Confirmation before taking 5m entry"
+          >
+            <span>{summary.mtf_15m_enabled !== false ? "📊 15m TREND: ON" : "📊 15m TREND: OFF"}</span>
           </button>
 
           <button
@@ -802,6 +823,11 @@ export const BramhaDashboard: React.FC = () => {
                         <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-700/60">
                           📍 Candle {sig.entry_proof?.trigger_candle_time} IST
                         </span>
+                        {sig.mtf_15m?.available && (
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-purple-950/70 text-purple-300 border border-purple-700/60">
+                            15m {sig.mtf_15m.trend} (ST ₹{sig.mtf_15m.supertrend_15m})
+                          </span>
+                        )}
                         {sig.guard_blocked_reason && (
                           <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">
                             ⚠️ {sig.guard_blocked_reason}

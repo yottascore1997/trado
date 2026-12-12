@@ -60,6 +60,10 @@ const tabTitles: Record<string, { title: string; subtitle: string }> = {
     title: "Fibonacci — Auto Golden-Zone Retracement & Extension",
     subtitle: "NIFTY 100 5m Impulse Swings • 0.382–0.618 Golden Zone Entries, 0.786 SL & 1.272/1.618 Extensions",
   },
+  liquidity_smc: {
+    title: "Liquidity SMC — Institutional Supply & Demand + Sweeps",
+    subtitle: "NIFTY 100 15m MTF Bias • Fresh S&D Zones, Liquidity Sweep Stop-Hunts & Pullback Confirmation",
+  },
   backtest: {
     title: "Historical Strategy Backtest",
     subtitle: "Walk-forward validation over 1-minute historical datasets",

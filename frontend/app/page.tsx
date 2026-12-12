@@ -19,6 +19,7 @@ import { TodayTradesDashboard } from "@/components/TodayTradesDashboard";
 import { SmartTradeAIDashboard } from "@/components/SmartTradeAIDashboard";
 import { BramhaDashboard } from "@/components/BramhaDashboard";
 import { FibonacciDashboard } from "@/components/FibonacciDashboard";
+import { LiquiditySmcDashboard } from "@/components/LiquiditySmcDashboard";
 import {
   Activity,
   ShieldCheck,
@@ -1273,6 +1274,11 @@ export default function DashboardPage() {
           {/* TAB 13: FIBONACCI GOLDEN ZONE STRATEGY                    */}
           {/* ========================================================= */}
           {activeTab === "fibonacci" && <FibonacciDashboard />}
+
+          {/* ========================================================= */}
+          {/* TAB 14: LIQUIDITY SMC STRATEGY                            */}
+          {/* ========================================================= */}
+          {activeTab === "liquidity_smc" && <LiquiditySmcDashboard />}
 
           {/* ========================================================= */}
           {/* TAB 10: SETTINGS                                          */}

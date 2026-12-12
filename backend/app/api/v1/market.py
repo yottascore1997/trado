@@ -714,6 +714,14 @@ async def toggle_bramha_chop_guard(payload: Optional[dict] = None):
     return {"chop_guard_enabled": state}
 
 
+@router.post("/bramha/toggle-mtf")
+async def toggle_bramha_mtf(payload: Optional[dict] = None):
+    """Enables or disables 15m Multi-Timeframe Trend Confirmation filter on Bramha."""
+    from app.services.bramha_engine import bramha_engine
+    enabled = payload.get("enabled") if payload else None
+    return {"mtf_15m_enabled": bramha_engine.toggle_mtf_15m(enabled)}
+
+
 @router.post("/bramha/close-position")
 async def close_bramha_position(payload: dict):
     """Manually closes an open Bramha paper position."""
@@ -773,6 +781,14 @@ async def toggle_fibonacci_chop_guard(payload: Optional[dict] = None):
     return {"chop_guard_enabled": fibonacci_engine.toggle_chop_guard(enabled)}
 
 
+@router.post("/fibonacci/toggle-mtf")
+async def toggle_fibonacci_mtf(payload: Optional[dict] = None):
+    """Enables or disables 15m Multi-Timeframe Trend Confirmation filter on Fibonacci."""
+    from app.services.fibonacci_engine import fibonacci_engine
+    enabled = payload.get("enabled") if payload else None
+    return {"mtf_15m_enabled": fibonacci_engine.toggle_mtf_15m(enabled)}
+
+
 @router.post("/fibonacci/close-position")
 async def close_fibonacci_position(payload: dict):
     """Manually closes an open Fibonacci paper position."""
@@ -793,6 +809,68 @@ async def reset_fibonacci_wallet(payload: Optional[dict] = None):
     budget = payload.get("budget", 50000.0) if payload else 50000.0
     fibonacci_engine.reset_account(budget)
     return {"success": True, "summary": fibonacci_engine.get_summary()}
+
+
+# =========================================================================
+# LIQUIDITY SMC: 15m MTF + SUPPLY/DEMAND + LIQUIDITY SWEEP + PULLBACK API
+# =========================================================================
+
+@router.get("/liquidity-smc/dashboard")
+async def get_liquidity_smc_dashboard(force_refresh: bool = Query(False)):
+    """
+    Scans NIFTY 100 5m/15m candles for Supply & Demand Zones + Liquidity Sweeps + Pullbacks,
+    returns confirmed entries, forming S&D radar, open positions, and P&L ledger.
+    """
+    from app.services.liquidity_smc_engine import liquidity_smc_engine
+    return liquidity_smc_engine.scan_nifty100(force_refresh=force_refresh)
+
+
+@router.get("/liquidity-smc/inspect/{symbol}")
+async def inspect_liquidity_smc_symbol(symbol: str):
+    """Returns detailed 5m SMC Supply/Demand Zone, Sweep wick & 15m MTF proof for a NIFTY 100 symbol."""
+    from app.services.liquidity_smc_engine import liquidity_smc_engine
+    return liquidity_smc_engine.inspect_symbol(symbol)
+
+
+@router.post("/liquidity-smc/toggle-auto")
+async def toggle_liquidity_smc_auto(payload: Optional[dict] = None):
+    from app.services.liquidity_smc_engine import liquidity_smc_engine
+    enabled = payload.get("enabled") if payload else None
+    return {"auto_trading_enabled": liquidity_smc_engine.toggle_auto_trading(enabled)}
+
+
+@router.post("/liquidity-smc/toggle-chop-guard")
+async def toggle_liquidity_smc_chop_guard(payload: Optional[dict] = None):
+    from app.services.liquidity_smc_engine import liquidity_smc_engine
+    enabled = payload.get("enabled") if payload else None
+    return {"chop_guard_enabled": liquidity_smc_engine.toggle_chop_guard(enabled)}
+
+
+@router.post("/liquidity-smc/toggle-mtf")
+async def toggle_liquidity_smc_mtf(payload: Optional[dict] = None):
+    from app.services.liquidity_smc_engine import liquidity_smc_engine
+    enabled = payload.get("enabled") if payload else None
+    return {"mtf_15m_enabled": liquidity_smc_engine.toggle_mtf_15m(enabled)}
+
+
+@router.post("/liquidity-smc/close-position")
+async def close_liquidity_smc_position(payload: dict):
+    from app.services.liquidity_smc_engine import liquidity_smc_engine
+    position_id = payload.get("position_id")
+    if not position_id:
+        raise HTTPException(status_code=400, detail="Missing position_id")
+    res = liquidity_smc_engine.close_position(position_id, reason="MANUAL_CLOSE")
+    if not res:
+        raise HTTPException(status_code=404, detail="Liquidity SMC position not found")
+    return res
+
+
+@router.post("/liquidity-smc/reset")
+async def reset_liquidity_smc_wallet(payload: Optional[dict] = None):
+    from app.services.liquidity_smc_engine import liquidity_smc_engine
+    budget = payload.get("budget", 50000.0) if payload else 50000.0
+    liquidity_smc_engine.reset_account(budget)
+    return {"success": True, "summary": liquidity_smc_engine.get_summary()}
 
 
 

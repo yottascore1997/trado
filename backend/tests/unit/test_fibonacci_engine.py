@@ -151,3 +151,45 @@ def test_fibonacci_auto_entry_trailing_and_total_pnl_ledger():
     assert summary["total_net_pnl"] == trade["net_pnl"]
     assert summary["today_total_pnl"] == trade["net_pnl"]
     assert summary["total_win_rate_pct"] == 100.0
+
+
+def test_fibonacci_15m_mtf_alignment_and_toggle():
+    """Validates 15m MTF Trend Guard blocks counter-trend 5m Fib entries when enabled and toggles cleanly."""
+    from unittest.mock import patch
+    from app.services.bramha_engine import BramhaEngine
+
+    df_buy = _make_fib_buy_df()
+    bearish_mtf = {
+        "available": True,
+        "trend": "BEARISH",
+        "supertrend_15m": 1030.0,
+        "close_15m": 1010.4,
+        "bars_15m": 10,
+        "detail": "15m SuperTrend ₹1030.0 (BEARISH • 10 bars)",
+    }
+
+    with patch.object(BramhaEngine, "evaluate_15m_trend", return_value=bearish_mtf):
+        blocked = FibonacciEngine.evaluate_fibonacci_5m(
+            symbol="RELIANCE",
+            df_5m=df_buy,
+            nifty_trend="BULLISH",
+            chop_guard_enabled=True,
+            mtf_15m_enabled=True,
+            current_time=datetime(2026, 12, 11, 10, 30, tzinfo=IST),
+        )
+        allowed = FibonacciEngine.evaluate_fibonacci_5m(
+            symbol="RELIANCE",
+            df_5m=df_buy,
+            nifty_trend="BULLISH",
+            chop_guard_enabled=True,
+            mtf_15m_enabled=False,
+            current_time=datetime(2026, 12, 11, 10, 30, tzinfo=IST),
+        )
+
+    assert blocked is not None and blocked["signal"] == "BUY"
+    assert "15m MTF Filter" in blocked["guard_blocked_reason"]
+    assert allowed is not None and allowed["guard_blocked_reason"] is None
+
+    fib_eng = FibonacciEngine(initial_budget=50000.0, persist=False)
+    assert fib_eng.toggle_mtf_15m(False) is False
+    assert fib_eng.get_summary()["mtf_15m_enabled"] is False

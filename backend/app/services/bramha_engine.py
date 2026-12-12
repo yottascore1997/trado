@@ -47,6 +47,7 @@ class BramhaEngine:
         self.margin_locked = 0.0
         self.auto_trading_enabled = True
         self.chop_guard_enabled = True
+        self.mtf_15m_enabled = True
         self.last_scan_time: Optional[datetime] = None
         self._cached_scan: Optional[Dict[str, Any]] = None
         self._cached_scan_at: Optional[datetime] = None
@@ -67,6 +68,7 @@ class BramhaEngine:
                     self.wallet_budget = float(data.get("wallet_budget", self.wallet_budget))
                     self.auto_trading_enabled = bool(data.get("auto_trading_enabled", True))
                     self.chop_guard_enabled = bool(data.get("chop_guard_enabled", True))
+                    self.mtf_15m_enabled = bool(data.get("mtf_15m_enabled", True))
                     self.open_positions = data.get("open_positions", [])
                     self.closed_trades = data.get("closed_trades", [])
         except Exception as e:
@@ -84,6 +86,7 @@ class BramhaEngine:
                 "margin_locked": self.margin_locked,
                 "auto_trading_enabled": self.auto_trading_enabled,
                 "chop_guard_enabled": self.chop_guard_enabled,
+                "mtf_15m_enabled": self.mtf_15m_enabled,
                 "open_positions": self.open_positions,
                 "closed_trades": self.closed_trades[-300:],
                 "last_updated": datetime.now(timezone.utc).isoformat(),
@@ -247,6 +250,56 @@ class BramhaEngine:
         return ts.strftime("%H:%M")
 
     @staticmethod
+    def evaluate_15m_trend(df_5m: pd.DataFrame) -> Dict[str, Any]:
+        """
+        Resamples 5m OHLCV candles into 15m bars and evaluates higher-timeframe SuperTrend(10,3)
+        to prevent taking 5m trades counter to the 15m institutional trend.
+        """
+        if df_5m is None or df_5m.empty:
+            return {"available": False, "trend": "NEUTRAL", "supertrend_15m": None, "bars_15m": 0, "detail": "No 15m bars"}
+
+        norm_df = BramhaEngine._normalize_ts_df(df_5m)
+        df_15m = resample_candles_df(norm_df, "15m")
+        if df_15m.empty or len(df_15m) < 4:
+            return {
+                "available": False,
+                "trend": "NEUTRAL",
+                "supertrend_15m": None,
+                "bars_15m": len(df_15m),
+                "detail": f"Warming 15m trend ({len(df_15m)}/4 15m bars)",
+            }
+
+        ind_15m = BramhaEngine.compute_bramha_indicators(df_15m)
+        last = ind_15m.iloc[-1]
+        st_dir = int(last["st_dir"])
+        st_val = round(float(last["supertrend"]), 2)
+        c_val = round(float(last["close"]), 2)
+        trend = "BULLISH" if st_dir == 1 else "BEARISH"
+        return {
+            "available": True,
+            "trend": trend,
+            "supertrend_15m": st_val,
+            "close_15m": c_val,
+            "bars_15m": len(ind_15m),
+            "detail": f"15m SuperTrend ₹{st_val} ({trend} • {len(ind_15m)} bars)",
+        }
+
+    @staticmethod
+    def check_mtf_15m_guard(
+        signal: str,
+        df_5m: pd.DataFrame,
+        mtf_15m_enabled: bool = True,
+    ) -> Tuple[Dict[str, Any], Optional[str]]:
+        """Shared Multi-Timeframe (15m trend + 5m entry) validator for Bramha and Fibonacci."""
+        mtf = BramhaEngine.evaluate_15m_trend(df_5m)
+        if mtf_15m_enabled and mtf["available"] and signal in ("BUY", "SELL"):
+            if signal == "BUY" and mtf["trend"] != "BULLISH":
+                return mtf, f"15m MTF Filter: 15m Trend is {mtf['trend']} (ST ₹{mtf['supertrend_15m']}) — No 5m BUY"
+            if signal == "SELL" and mtf["trend"] != "BEARISH":
+                return mtf, f"15m MTF Filter: 15m Trend is {mtf['trend']} (ST ₹{mtf['supertrend_15m']}) — No 5m SELL"
+        return mtf, None
+
+    @staticmethod
     def evaluate_symbol_5m(
         symbol: str,
         df_5m: pd.DataFrame,
@@ -254,6 +307,7 @@ class BramhaEngine:
         nifty_trend: str = "NEUTRAL",
         chop_guard_enabled: bool = True,
         current_time: Optional[datetime] = None,
+        mtf_15m_enabled: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
         Evaluates one NIFTY 100 stock for Triple-Confluence:
@@ -378,6 +432,10 @@ class BramhaEngine:
             elif nifty_trend == "BULLISH" and confirmed_signal == "SELL":
                 guard_blocked_reason = "Chop Guard: Counter-trend SELL vs Bullish NIFTY"
 
+        mtf_info, mtf_block = BramhaEngine.check_mtf_15m_guard(confirmed_signal, df_5m, mtf_15m_enabled)
+        if not guard_blocked_reason and mtf_block:
+            guard_blocked_reason = mtf_block
+
         # Find how many bars ago SuperTrend flipped to current trend
         st_flip_bars_ago = 0
         for idx in range(len(df_ind) - 1, 0, -1):
@@ -476,6 +534,7 @@ class BramhaEngine:
             "trigger_pullback_rvol": t_pb_rvol,
             "trigger_body_ratio": t_body_ratio,
             "is_multiday_warmed": len(df_ind) >= 50,
+            "mtf_15m": mtf_info,
             "atr": atr,
             "confluence_score": confluence_score,
             "dominant_side": dominant_side,
@@ -596,6 +655,7 @@ class BramhaEngine:
                 nifty_trend=nifty_trend,
                 chop_guard_enabled=self.chop_guard_enabled,
                 current_time=now_ist,
+                mtf_15m_enabled=self.mtf_15m_enabled,
             )
             if res:
                 evaluated.append(res)
@@ -867,7 +927,12 @@ class BramhaEngine:
         if candles_df is None or candles_df.empty:
             return {"error": f"No live 5m Upstox intraday candles available for {sym}.", "symbol": sym}
 
-        ev = self.evaluate_symbol_5m(sym, candles_df, chop_guard_enabled=self.chop_guard_enabled)
+        ev = self.evaluate_symbol_5m(
+            sym,
+            candles_df,
+            chop_guard_enabled=self.chop_guard_enabled,
+            mtf_15m_enabled=self.mtf_15m_enabled,
+        )
         if not ev:
             return {"error": f"Insufficient 5m bars (<4) yet for {sym}.", "symbol": sym}
         return ev
@@ -882,6 +947,12 @@ class BramhaEngine:
         self._cached_scan = None
         self._save_state()
         return self.chop_guard_enabled
+
+    def toggle_mtf_15m(self, enabled: Optional[bool] = None) -> bool:
+        self.mtf_15m_enabled = (not self.mtf_15m_enabled) if enabled is None else bool(enabled)
+        self._cached_scan = None
+        self._save_state()
+        return self.mtf_15m_enabled
 
     def reset_account(self, budget: Optional[float] = None) -> None:
         if budget is not None:
@@ -996,6 +1067,7 @@ class BramhaEngine:
             "total_win_rate_pct": round((total_wins / max(len(self.closed_trades), 1)) * 100.0, 1) if self.closed_trades else 0.0,
             "auto_trading_enabled": self.auto_trading_enabled,
             "chop_guard_enabled": self.chop_guard_enabled,
+            "mtf_15m_enabled": self.mtf_15m_enabled,
             "open_positions_count": len(self.open_positions),
             "open_positions": self.open_positions,
             "today_closed_trades": today_trades[::-1],

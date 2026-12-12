@@ -290,3 +290,46 @@ def test_bramha_fetch_multi_day_5m_df_blends_history_and_live_1m():
 
     assert len(df) == 4  # 2 yesterday 5m bars + 2 today 5m bars (09:15 & 09:20)
     assert list(df["close"]) == [100.5, 101.0, 101.5, 101.5]
+
+
+def test_bramha_15m_mtf_blocks_counter_trend_and_toggles():
+    """Validates 15m SuperTrend Trend Confirmation blocks counter-trend 5m BUY when ON and allows when toggled OFF."""
+    from unittest.mock import patch
+
+    df_buy = _make_buy_confluence_df()
+    bearish_mtf = {
+        "available": True,
+        "trend": "BEARISH",
+        "supertrend_15m": 1030.0,
+        "close_15m": 1014.1,
+        "bars_15m": 12,
+        "detail": "15m SuperTrend ₹1030.0 (BEARISH • 12 bars)",
+    }
+
+    with patch.object(BramhaEngine, "evaluate_15m_trend", return_value=bearish_mtf):
+        blocked = BramhaEngine.evaluate_symbol_5m(
+            symbol="RELIANCE",
+            df_5m=df_buy,
+            nifty_trend="BULLISH",
+            chop_guard_enabled=True,
+            mtf_15m_enabled=True,
+            current_time=datetime(2026, 12, 10, 10, 30, tzinfo=IST),
+        )
+        allowed = BramhaEngine.evaluate_symbol_5m(
+            symbol="RELIANCE",
+            df_5m=df_buy,
+            nifty_trend="BULLISH",
+            chop_guard_enabled=True,
+            mtf_15m_enabled=False,
+            current_time=datetime(2026, 12, 10, 10, 30, tzinfo=IST),
+        )
+
+    assert blocked is not None and blocked["signal"] == "BUY"
+    assert blocked["guard_blocked_reason"] is not None
+    assert "15m MTF Filter" in blocked["guard_blocked_reason"]
+    assert allowed is not None and allowed["guard_blocked_reason"] is None
+
+    engine = BramhaEngine(initial_budget=50000.0, persist=False)
+    assert engine.mtf_15m_enabled is True
+    assert engine.toggle_mtf_15m(False) is False
+    assert engine.get_summary()["mtf_15m_enabled"] is False

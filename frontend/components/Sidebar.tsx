@@ -57,6 +57,7 @@ export const navGroups: NavGroup[] = [
       { id: "smarttrade_ai", label: "SmartTrade AI", icon: Cpu, badge: "5m ML", badgeColor: "bg-purple-500/20 text-purple-300 border-purple-500/40" },
       { id: "bramha", label: "Bramha", icon: Sparkles, badge: "3/3", badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/40" },
       { id: "fibonacci", label: "Fibonacci", icon: Layers, badge: "0.618", badgeColor: "bg-sky-500/20 text-sky-300 border-sky-500/40" },
+      { id: "liquidity_smc", label: "Liquidity SMC", icon: Zap, badge: "SMC", badgeColor: "bg-emerald-500/20 text-emerald-300 border-emerald-500/40" },
       /*
       { id: "screener", label: "AI Stock Screener", icon: Flame, badge: "🔥 TOP 5", badgeColor: "bg-amber-500/20 text-amber-300 border-amber-500/40" },
       { id: "signals", label: "Live Signals", icon: Zap, badge: "LIVE", badgeColor: "bg-emerald-500/20 text-emerald-400 border-emerald-500/30" },

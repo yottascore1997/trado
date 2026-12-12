@@ -44,6 +44,7 @@ class FibonacciEngine:
         self.margin_locked = 0.0
         self.auto_trading_enabled = True
         self.chop_guard_enabled = True
+        self.mtf_15m_enabled = True
         self._cached_scan: Optional[Dict[str, Any]] = None
         self._cached_scan_at: Optional[datetime] = None
 
@@ -63,6 +64,7 @@ class FibonacciEngine:
                     self.wallet_budget = float(data.get("wallet_budget", self.wallet_budget))
                     self.auto_trading_enabled = bool(data.get("auto_trading_enabled", True))
                     self.chop_guard_enabled = bool(data.get("chop_guard_enabled", True))
+                    self.mtf_15m_enabled = bool(data.get("mtf_15m_enabled", True))
                     self.open_positions = data.get("open_positions", [])
                     self.closed_trades = data.get("closed_trades", [])
         except Exception as e:
@@ -80,6 +82,7 @@ class FibonacciEngine:
                 "margin_locked": self.margin_locked,
                 "auto_trading_enabled": self.auto_trading_enabled,
                 "chop_guard_enabled": self.chop_guard_enabled,
+                "mtf_15m_enabled": self.mtf_15m_enabled,
                 "open_positions": self.open_positions,
                 "closed_trades": self.closed_trades[-300:],
                 "last_updated": datetime.now(timezone.utc).isoformat(),
@@ -115,6 +118,7 @@ class FibonacciEngine:
         nifty_trend: str = "NEUTRAL",
         chop_guard_enabled: bool = True,
         current_time: Optional[datetime] = None,
+        mtf_15m_enabled: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
         Evaluates one NIFTY 100 stock for Fibonacci Golden-Zone Retracement (0.382 - 0.618):
@@ -247,6 +251,10 @@ class FibonacciEngine:
             elif nifty_trend == "BULLISH" and signal == "SELL":
                 guard_blocked_reason = "Chop Guard: Counter-trend SELL vs Bullish NIFTY"
 
+        mtf_info, mtf_block = BramhaEngine.check_mtf_15m_guard(signal, df_5m, mtf_15m_enabled)
+        if not guard_blocked_reason and mtf_block:
+            guard_blocked_reason = mtf_block
+
         fib_levels = {
             "0.0": fib_0,
             "0.236": fib_236,
@@ -331,6 +339,7 @@ class FibonacciEngine:
             "chart_bars": chart_bars,
             "candle_count": len(df_ind),
             "is_multiday_warmed": len(df_ind) >= 50,
+            "mtf_15m": mtf_info,
         }
 
     def scan_nifty100(
@@ -430,6 +439,7 @@ class FibonacciEngine:
                 nifty_trend=nifty_trend,
                 chop_guard_enabled=self.chop_guard_enabled,
                 current_time=now_ist,
+                mtf_15m_enabled=self.mtf_15m_enabled,
             )
             if ev:
                 evaluated.append(ev)
@@ -719,7 +729,12 @@ class FibonacciEngine:
             candles_df = BramhaEngine.fetch_multi_day_5m_df(sym)
         if candles_df is None or candles_df.empty:
             return {"error": f"No live 5m Upstox candles available for {sym}.", "symbol": sym}
-        ev = self.evaluate_fibonacci_5m(sym, candles_df, chop_guard_enabled=self.chop_guard_enabled)
+        ev = self.evaluate_fibonacci_5m(
+            sym,
+            candles_df,
+            chop_guard_enabled=self.chop_guard_enabled,
+            mtf_15m_enabled=self.mtf_15m_enabled,
+        )
         if not ev:
             return {"error": f"No qualifying >=0.55% Fib impulse swing detected yet on {sym}.", "symbol": sym}
         return ev
@@ -734,6 +749,12 @@ class FibonacciEngine:
         self._cached_scan = None
         self._save_state()
         return self.chop_guard_enabled
+
+    def toggle_mtf_15m(self, enabled: Optional[bool] = None) -> bool:
+        self.mtf_15m_enabled = (not self.mtf_15m_enabled) if enabled is None else bool(enabled)
+        self._cached_scan = None
+        self._save_state()
+        return self.mtf_15m_enabled
 
     def reset_account(self, budget: Optional[float] = None) -> None:
         if budget is not None:
@@ -812,6 +833,7 @@ class FibonacciEngine:
             "total_win_rate_pct": round((total_wins / max(len(self.closed_trades), 1)) * 100.0, 1) if self.closed_trades else 0.0,
             "auto_trading_enabled": self.auto_trading_enabled,
             "chop_guard_enabled": self.chop_guard_enabled,
+            "mtf_15m_enabled": self.mtf_15m_enabled,
             "open_positions_count": len(self.open_positions),
             "open_positions": self.open_positions,
             "today_closed_trades": today_trades[::-1],
